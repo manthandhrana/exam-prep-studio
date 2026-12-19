@@ -1,6 +1,8 @@
 // "Very very deep" notes, part by part: one AI plans the outline, then every part is
 // written as a full reply of its own (spread over all selected AIs), then joined into
 // one document. Saved after every part, so nothing is lost if you stop.
+// With `scopes` (several topics, "separately"), it does this for each topic in turn and
+// saves one item per topic.
 import { useRef, useState } from 'react';
 import { WandSparkles, Square, RotateCcw, CircleCheck, CircleX } from 'lucide-react';
 import { Alert, Spinner } from '@/components/ui/index.jsx';
@@ -35,18 +37,21 @@ function parsePart(text) {
   return doc;
 }
 
-export default function DeepDiveRunner({ course, scope, mode, language, extra, sources, web, sites, disabled, onSaved }) {
+export default function DeepDiveRunner({ course, scope, scopes, mode, language, extra, sources, web, sites, disabled, onSaved }) {
   const [, setTick] = useState(0);
   const st = useRef(null); // { outline, parts: [{status, site, step}], done: [], itemId, phase, error }
   const stop = useRef({ stopped: false });
   const render = () => setTick((t) => t + 1);
   const s = st.current;
   const busy = s && (s.phase === 'outline' || s.phase === 'parts');
+  const list = scopes?.length ? scopes : [scope];
+  const queue = useRef([]); // finished topics in a multi-topic run: [{ title, ok }]
 
-  const opts = { course, scope, mode, language, extra, sources, web };
+  const optsFor = (sc) => ({ course, scope: sc, mode, language, extra, sources, web });
 
   function save() {
     const x = st.current;
+    const scope = x.scope;
     const last = [];
     for (const d of x.done.filter(Boolean)) for (const f of d.lastMinute) if (!last.some((y) => similarity(y, f) >= 0.6)) last.push(f);
     const data = normalizeDoc({
@@ -79,7 +84,7 @@ export default function DeepDiveRunner({ course, scope, mode, language, extra, s
     x.phase = 'parts';
     render();
     await runTasks({
-      tasks: indexes.map((i) => ({ id: `p${i}`, label: `Part ${i + 1}`, index: i, build: () => buildPartPrompt({ ...opts, outline: x.outline, index: i }), parse: parsePart })),
+      tasks: indexes.map((i) => ({ id: `p${i}`, label: `Part ${i + 1}`, index: i, build: () => buildPartPrompt({ ...optsFor(x.scope), outline: x.outline, index: i }), parse: parsePart })),
       sites,
       stop: stop.current,
       chatReuse: 3,
@@ -103,12 +108,11 @@ export default function DeepDiveRunner({ course, scope, mode, language, extra, s
     onSaved?.(getState().items.find((it) => it.id === x.itemId));
   }
 
-  async function start() {
-    stop.current = { stopped: false };
-    st.current = { phase: 'outline', step: 'Planning the parts…', parts: [], done: [], itemId: null };
+  async function runOne(sc, n) {
+    st.current = { phase: 'outline', step: 'Planning the parts…', parts: [], done: [], itemId: null, scope: sc, n, title: scopeTitle(course, sc) };
     render();
     const { results, failed } = await runTasks({
-      tasks: [{ id: 'outline', label: 'Plan', build: () => buildOutlinePrompt(opts), parse: parseOutline }],
+      tasks: [{ id: 'outline', label: 'Plan', build: () => buildOutlinePrompt(optsFor(sc)), parse: parseOutline }],
       sites,
       stop: stop.current,
       onEvent: (ev) => {
@@ -119,11 +123,22 @@ export default function DeepDiveRunner({ course, scope, mode, language, extra, s
     if (!results.length) {
       st.current = { ...st.current, phase: 'error', error: failed[0]?.error || 'Could not make the plan.' };
       render();
-      return;
+      return false;
     }
     const outline = results[0].data;
     Object.assign(st.current, { outline, parts: outline.parts.map((p) => ({ heading: p.heading, status: 'pending', step: '' })), done: new Array(outline.parts.length).fill(null) });
     await runParts(outline.parts.map((_, i) => i));
+    return st.current.parts.every((p) => p.status === 'done');
+  }
+
+  async function start() {
+    stop.current = { stopped: false };
+    queue.current = [];
+    for (let i = 0; i < list.length && !stop.current.stopped; i++) {
+      const ok = await runOne(list[i], i + 1);
+      if (list.length > 1) queue.current = [...queue.current, { title: scopeTitle(course, list[i]), ok }];
+    }
+    render();
   }
 
   const failedIdx = s?.parts?.map((p, i) => (p.status === 'failed' ? i : -1)).filter((i) => i >= 0) || [];
@@ -137,7 +152,7 @@ export default function DeepDiveRunner({ course, scope, mode, language, extra, s
           </button>
         ) : (
           <button className="btn btn-primary" disabled={disabled || !sites.length} onClick={start}>
-            <WandSparkles size={16} /> Write very very deep notes (part by part)
+            <WandSparkles size={16} /> Write very very deep notes (part by part){list.length > 1 ? ` for ${list.length} topics, one by one` : ''}
           </button>
         )}
         {s?.phase === 'finished' && failedIdx.length > 0 && (
@@ -148,6 +163,20 @@ export default function DeepDiveRunner({ course, scope, mode, language, extra, s
         <span className="text-xs text-slate-500">An outline first, then each part as its own full answer{sites.length > 1 ? `, spread over ${sites.length} AIs in parallel` : ''}.</span>
       </div>
 
+      {(list.length > 1 || queue.current.length > 0) && (busy || queue.current.length > 0) && (
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          {queue.current.map((q, i) => (
+            <span key={i} className={`chip ${q.ok ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
+              {q.ok ? '✓' : '!'} {q.title}
+            </span>
+          ))}
+          {busy && s?.n && (
+            <span className="font-semibold text-navy-700">
+              Topic {s.n}/{list.length}: {s.title}
+            </span>
+          )}
+        </div>
+      )}
       {s?.phase === 'outline' && (
         <div className="flex items-center gap-2 text-sm text-slate-600">
           <Spinner size={14} /> {s.step}

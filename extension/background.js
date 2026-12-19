@@ -247,6 +247,21 @@ function pageAct(action, site, payload) {
 
   // Rendered answer → text close to what the AI typed: math back to $LaTeX$ (KaTeX keeps
   // the source in an <annotation>), bold back to **…**, screen-reader labels and buttons dropped.
+  // querySelectorAll that also looks inside open shadow roots (code / JSON viewers can live there).
+  const deepAll = (root, sel) => {
+    const out = [];
+    const visit = (r) => {
+      try {
+        out.push(...r.querySelectorAll(sel));
+      } catch {
+        return;
+      }
+      for (const h of r.querySelectorAll('*')) if (h.shadowRoot) visit(h.shadowRoot);
+    };
+    visit(root);
+    return out;
+  };
+
   const domToText = (root) => {
     const BLOCK = /^(P|DIV|LI|UL|OL|PRE|H[1-6]|TR|TABLE|BLOCKQUOTE|SECTION|ARTICLE|HR)$/;
     let out = '';
@@ -284,7 +299,9 @@ function pageAct(action, site, payload) {
       const txt = (n.textContent || '').trim();
       const wrap = (tag === 'STRONG' || tag === 'B') && txt ? '**' : (tag === 'EM' || tag === 'I') && txt ? '_' : tag === 'CODE' && n.parentElement?.tagName !== 'PRE' ? '`' : '';
       out += wrap;
-      for (const c of n.childNodes) walk(c);
+      // What is on screen: a shadow root instead of the host's own children, slots filled in.
+      const kids = n.shadowRoot ? n.shadowRoot.childNodes : tag === 'SLOT' ? n.assignedNodes({ flatten: true }) : n.childNodes;
+      for (const c of kids) walk(c);
       out += wrap;
       if (block) nl();
     };
@@ -307,7 +324,7 @@ function pageAct(action, site, payload) {
       // The site changed its layout and no answer selector matches: fall back to the last
       // JSON code block on the page (every prompt of this app asks for JSON), outside the message box.
       const box = getInput();
-      const pre = all('pre')
+      const pre = deepAll(document.body, 'pre')
         .filter((p) => !(box && box.contains(p)) && /^\s*[[{]/.test(p.textContent || '') && (p.textContent || '').length > 40)
         .pop();
       if (pre) {
@@ -316,8 +333,19 @@ function pageAct(action, site, payload) {
       }
     }
     if (el) {
+      // Gemini shows a JSON answer as a "Tree" by default; the JSON text exists only in its
+      // "Code" view. Switch every such viewer in this answer to "Code" (the text appears
+      // on a later read, a second or so after the click).
+      for (const b of deepAll(el.closest('model-response') || el, 'button, [role="tab"], [role="radio"]')) {
+        const label = (b.textContent || b.getAttribute('aria-label') || '').trim();
+        const on = b.getAttribute('aria-selected') === 'true' || b.getAttribute('aria-pressed') === 'true' || b.getAttribute('aria-checked') === 'true';
+        if (/^code$/i.test(label) && !on && !b.disabled) {
+          const box = b.closest('code-block, .code-block, [class*="code-block"], [class*="json"]') || b.parentElement?.parentElement;
+          if (!box || !deepAll(box, 'pre').some((p) => (p.textContent || '').includes('{'))) b.click();
+        }
+      }
       // A code block is copied verbatim — prefer it (it holds the JSON).
-      const codes = [...el.querySelectorAll('pre code, pre')].map((c) => c.textContent || '').filter((t) => t.includes('{'));
+      const codes = deepAll(el, 'pre code, pre').map((c) => c.textContent || '').filter((t) => t.includes('{'));
       if (codes.length) text = codes.sort((a, b) => b.length - a.length)[0];
       else {
         text = domToText(el);

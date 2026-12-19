@@ -1,4 +1,5 @@
-// Pick what to study: one topic (scratch), one chapter (chapter / revision), or several chapters (multi).
+// Pick what to study: one or more topics of a chapter (scratch), one chapter (chapter /
+// revision), or several chapters (multi).
 import { allChapters } from '@/lib/syllabus.js';
 
 export default function ScopePicker({ course, mode, scope, onChange }) {
@@ -77,24 +78,57 @@ export default function ScopePicker({ course, mode, scope, onChange }) {
     <div className="space-y-2">
       {chapterSelect}
       {mode === 'scratch' && current && (
-        <div className="flex flex-wrap gap-1.5">
-          {current.chapter.topics.map((t) => {
-            const on = scope.topicIds?.[0] === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => onChange({ chapterIds: [chapterId], topicIds: [t.id] })}
-                className={`rounded-full border px-2.5 py-1 text-xs font-medium transition ${
-                  on ? 'border-navy-700 bg-navy-700 text-white' : 'border-slate-300 bg-white text-slate-700 hover:border-navy-600'
-                }`}
-              >
-                {t.name}
-              </button>
-            );
-          })}
-        </div>
+        <TopicChips topics={current.chapter.topics} selected={scope.topicIds || []} onChange={(topicIds) => onChange({ chapterIds: [chapterId], topicIds })} />
       )}
+    </div>
+  );
+}
+
+/** Click topics to pick one or several (kept in syllabus order). */
+function TopicChips({ topics, selected, onChange }) {
+  const sel = new Set(selected);
+  const ordered = (set) => topics.filter((t) => set.has(t.id)).map((t) => t.id);
+  const toggle = (id) => {
+    const next = new Set(sel);
+    next.has(id) ? next.delete(id) : next.add(id);
+    onChange(ordered(next));
+  };
+  return (
+    <div className="space-y-1.5">
+      <div className="flex flex-wrap items-center gap-3 text-xs">
+        <span className="text-slate-500">
+          {sel.size === 0 ? 'Click the topics you want (one or more).' : `${sel.size} of ${topics.length} topic${topics.length === 1 ? '' : 's'} selected`}
+        </span>
+        {sel.size < topics.length && (
+          <button type="button" className="font-medium text-navy-600 hover:underline" onClick={() => onChange(topics.map((t) => t.id))}>
+            Select all
+          </button>
+        )}
+        {sel.size > 0 && (
+          <button type="button" className="font-medium text-slate-500 hover:underline" onClick={() => onChange([])}>
+            Clear
+          </button>
+        )}
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        {topics.map((t) => {
+          const on = sel.has(t.id);
+          return (
+            <button
+              key={t.id}
+              type="button"
+              aria-pressed={on}
+              onClick={() => toggle(t.id)}
+              className={`rounded-full border px-2.5 py-1 text-xs font-medium transition ${
+                on ? 'border-navy-700 bg-navy-700 text-white' : 'border-slate-300 bg-white text-slate-700 hover:border-navy-600'
+              }`}
+            >
+              {on && '✓ '}
+              {t.name}
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }

@@ -25,7 +25,8 @@ const LANGUAGE_RULES = {
 
 const MODE_RULES = {
   scratch:
-    'MODE — TOPIC FROM SCRATCH: Assume the student has zero background. Start with "what is it and why does it exist", build intuition with an everyday analogy, then define terms precisely, then explain how it works step by step, then connect it to what the exam asks. Every concept must have at least one concrete example.',
+    'MODE — TOPIC FROM SCRATCH: Assume the student has zero background. Start with "what is it and why does it exist", build intuition with an everyday analogy, then define terms precisely, then explain how it works step by step, then connect it to what the exam asks. Every concept must have at least one concrete example. ' +
+    'If several topics are in scope, teach EVERY one of them this way, one after another in the given order (its own sections each), then add how they connect.',
   chapter:
     'MODE — CHAPTER-WISE: Cover EVERY topic listed for the chapter, in syllabus order, one section per topic (merge tiny ones). Explain each with an example and finish each section with the exam-relevant fact or trap.',
   revision:

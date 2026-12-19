@@ -296,9 +296,16 @@ export function describeScope(course, scope = {}) {
   const lines = [];
   const topics = (scope.topicIds || []).map((id) => findTopic(course, id)).filter(Boolean);
   if (topics.length) {
-    for (const { unit, chapter, topic } of topics) {
-      lines.push(`Unit: ${unit.name}\nChapter: ${chapter.name}\nTopic: ${topic.name}`);
-      const others = chapter.topics.filter((t) => t.id !== topic.id).map((t) => t.name);
+    // Grouped by chapter: several topics of one chapter are listed together.
+    const byChapter = new Map();
+    for (const f of topics) {
+      if (!byChapter.has(f.chapter.id)) byChapter.set(f.chapter.id, { ...f, picked: [] });
+      byChapter.get(f.chapter.id).picked.push(f.topic);
+    }
+    for (const { unit, chapter, picked } of byChapter.values()) {
+      lines.push(`Unit: ${unit.name}\nChapter: ${chapter.name}`);
+      lines.push(picked.length === 1 ? `Topic: ${picked[0].name}` : `Topics (cover EVERY one of these ${picked.length} fully, in this order): ${picked.map((t) => t.name).join('; ')}`);
+      const others = chapter.topics.filter((t) => !picked.some((p) => p.id === t.id)).map((t) => t.name);
       if (others.length) lines.push(`(Other topics in this chapter, for context only: ${others.join('; ')})`);
     }
     return lines.join('\n');
@@ -313,7 +320,12 @@ export function describeScope(course, scope = {}) {
 export function scopeTitle(course, scope = {}) {
   const topics = (scope.topicIds || []).map((id) => findTopic(course, id)).filter(Boolean);
   if (topics.length === 1) return topics[0].topic.name;
-  if (topics.length > 1) return `${topics.length} topics`;
+  if (topics.length > 1) {
+    const ch = topics[0].chapter;
+    if (topics.every((t) => t.chapter.id === ch.id) && topics.length === ch.topics.length) return `${ch.name} (all ${topics.length} topics)`;
+    const names = topics.map((t) => t.topic.name);
+    return names.length <= 3 ? names.join(' + ') : `${names.slice(0, 2).join(' + ')} +${names.length - 2} more`;
+  }
   const chapters = (scope.chapterIds || []).map((id) => findChapter(course, id)).filter(Boolean);
   if (chapters.length === 1) return chapters[0].chapter.name;
   if (chapters.length > 1) return chapters.map((c) => c.chapter.name).slice(0, 3).join(' + ') + (chapters.length > 3 ? ` +${chapters.length - 3}` : '');

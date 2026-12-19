@@ -56,6 +56,7 @@ export default function StudioPage() {
   const [chatUrl, setChatUrl] = useState('');
   const [batch, setBatch] = useState(false);
   const [deepDive, setDeepDive] = useState(true);
+  const [split, setSplit] = useState('each'); // several topics: 'each' = one item per topic, 'together' = one item for all
 
   const [result, setResult] = useState(null); // { item, variants, report }
   const [tab, setTab] = useState('final');
@@ -76,6 +77,15 @@ export default function StudioPage() {
   const tdef = TYPE_BY_ID[type];
   const isQ = tdef.kind === 'questions';
   const scopeReady = mode === 'scratch' ? scope.topicIds?.length > 0 : scope.chapterIds?.length > 0;
+  const multiTopic = mode === 'scratch' && scope.topicIds?.length > 1;
+  const deepDiveOn = type === 'notes' && depth === 'very-deep' && deepDive && settings.engine !== 'manual';
+  // One item per topic, made one after another: the chosen topics (scratch), or every topic of the chapter (batch).
+  const batchScopes =
+    multiTopic && split === 'each'
+      ? scope.topicIds.map((id) => ({ chapterIds: scope.chapterIds, topicIds: [id] }))
+      : batch && (mode === 'chapter' || mode === 'revision')
+        ? (findChapter(course, scope.chapterIds?.[0])?.chapter.topics || []).map((t) => ({ chapterIds: [scope.chapterIds[0]], topicIds: [t.id] }))
+        : null;
 
   const sourceMaterial = useMemo(
     () => [...sources.filter((s) => sourceIds.includes(s.id)).map((s) => `# ${s.title}\n${s.data?.text || ''}`), sourceText].filter(Boolean).join('\n\n'),
@@ -159,17 +169,15 @@ export default function StudioPage() {
     }
   }
 
-  async function runBatch() {
-    const ch = findChapter(course, scope.chapterIds[0]);
-    if (!ch) return;
-    const topics = ch.chapter.topics;
+  async function runBatch(scopes) {
+    if (!scopes?.length) return;
     const stop = { stopped: false };
-    setBatchState({ stop, done: [], current: null, total: topics.length });
+    setBatchState({ stop, done: [], current: null, total: scopes.length });
     const parse = parserFor(type);
-    for (const t of topics) {
+    for (const sc of scopes) {
       if (stop.stopped) break;
-      const sc = { chapterIds: [ch.chapter.id], topicIds: [t.id] };
-      setBatchState((b) => ({ ...b, current: t.name, step: '' }));
+      const name = scopeTitle(course, sc);
+      setBatchState((b) => ({ ...b, current: name, step: '' }));
       const req = requestFor(sc);
       const results = [];
       await Promise.all(
@@ -183,7 +191,7 @@ export default function StudioPage() {
         })
       );
       const saved = results.length ? saveResults(results, sc).item : null;
-      setBatchState((b) => ({ ...b, done: [...b.done, { topic: t.name, item: saved }] }));
+      setBatchState((b) => ({ ...b, done: [...b.done, { topic: name, item: saved }] }));
     }
     setBatchState((b) => ({ ...b, current: null, finished: true }));
   }
@@ -219,6 +227,23 @@ export default function StudioPage() {
         <div>
           <div className="label">2 · {mode === 'scratch' ? 'Which topic?' : mode === 'multi' ? 'Which chapters?' : 'Which chapter?'}</div>
           <ScopePicker course={course} mode={mode} scope={scope} onChange={setScope} />
+          {multiTopic && (
+            <div className="mt-3 space-y-1">
+              <Segmented
+                value={split}
+                onChange={setSplit}
+                options={[
+                  { id: 'each', label: `Separately: one per topic (${scope.topicIds.length})` },
+                  { id: 'together', label: `Together: all ${scope.topicIds.length} topics in one` },
+                ]}
+              />
+              <p className="text-xs text-slate-500">
+                {split === 'each'
+                  ? 'Every topic gets its own full AI answer and is saved as its own item, one after another — the deepest result.'
+                  : 'One AI answer covers all the chosen topics — quicker, but less depth per topic.'}
+              </p>
+            </div>
+          )}
           {(mode === 'chapter' || mode === 'revision') && (
             <div className="mt-2">
               <Toggle checked={batch} onChange={setBatch} label="Batch: make one item per topic of this chapter" hint="Runs topic after topic and saves each one — good for building the full data lake overnight." />
@@ -334,7 +359,7 @@ export default function StudioPage() {
         <div className="space-y-3 rounded-lg bg-slate-50 p-4">
           <div className="label mb-0">4 · Ask the AI</div>
           <EngineBar showJudge chatUrl={chatUrl} onChatUrl={setChatUrl} />
-          {batch && (mode === 'chapter' || mode === 'revision') ? (
+          {batchScopes && !deepDiveOn ? (
             batchState && !batchState.finished ? (
               <div className="flex flex-wrap items-center gap-3 rounded-lg border border-navy-600/30 bg-white px-3 py-2 text-sm">
                 <Spinner className="text-navy-700" />
@@ -351,14 +376,15 @@ export default function StudioPage() {
                 </button>
               </div>
             ) : (
-              <button className="btn btn-primary" disabled={!scopeReady || settings.engine === 'manual'} onClick={runBatch}>
-                <ListOrdered size={16} /> Generate for every topic ({findChapter(course, scope.chapterIds[0])?.chapter.topics.length || 0})
+              <button className="btn btn-primary" disabled={!scopeReady || !batchScopes.length || settings.engine === 'manual'} onClick={() => runBatch(batchScopes)}>
+                <ListOrdered size={16} /> Generate {tdef.short.toLowerCase()} for {batchScopes.length} topics, one by one
               </button>
             )
-          ) : type === 'notes' && depth === 'very-deep' && deepDive && settings.engine !== 'manual' ? (
+          ) : deepDiveOn ? (
             <DeepDiveRunner
               course={course}
               scope={scope}
+              scopes={batchScopes || undefined}
               mode={mode}
               language={settings.language}
               extra={extra}
@@ -393,7 +419,9 @@ export default function StudioPage() {
               }}
             />
           )}
-          {batch && settings.engine === 'manual' && <Alert tone="warn">Batch mode needs the automatic browser mode.</Alert>}
+          {batchScopes && settings.engine === 'manual' && (
+            <Alert tone="warn">One-by-one mode needs the automatic browser mode (AI bridge extension){multiTopic ? ' — or choose “Together”.' : '.'}</Alert>
+          )}
           {batchState?.done.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
               {batchState.done.map((d, i) =>
