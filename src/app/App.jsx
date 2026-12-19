@@ -1,25 +1,27 @@
-import { lazy, Suspense } from 'react';
+import { Suspense } from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
 import { useStore } from '@/lib/store.js';
 import { Spinner } from '@/components/ui/index.jsx';
+import { lazyPage } from '@/lib/chunks.js';
 import TopLayout from '@/components/layout/TopLayout.jsx';
 import CourseLayout from '@/components/layout/CourseLayout.jsx';
 
-// Pages are split into their own chunks and loaded on first visit.
-const CoursesPage = lazy(() => import('@/pages/CoursesPage.jsx'));
-const NewCoursePage = lazy(() => import('@/pages/NewCoursePage.jsx'));
-const SettingsPage = lazy(() => import('@/pages/SettingsPage.jsx'));
-const TodayPage = lazy(() => import('@/pages/course/TodayPage.jsx'));
-const SyllabusPage = lazy(() => import('@/pages/course/SyllabusPage.jsx'));
-const StudioPage = lazy(() => import('@/pages/course/StudioPage.jsx'));
-const LibraryPage = lazy(() => import('@/pages/course/LibraryPage.jsx'));
-const ItemPage = lazy(() => import('@/pages/course/ItemPage.jsx'));
-const RevisePage = lazy(() => import('@/pages/course/RevisePage.jsx'));
-const QuestionBankPage = lazy(() => import('@/pages/course/QuestionBankPage.jsx'));
-const MegaBankPage = lazy(() => import('@/pages/course/MegaBankPage.jsx'));
-const MockTestsPage = lazy(() => import('@/pages/course/MockTestsPage.jsx'));
-const PracticePage = lazy(() => import('@/pages/course/PracticePage.jsx'));
-const DataLakePage = lazy(() => import('@/pages/course/DataLakePage.jsx'));
+// Pages are split into their own chunks and loaded on first visit (reloads once if the
+// site was updated meanwhile and a chunk is gone).
+const CoursesPage = lazyPage(() => import('@/pages/CoursesPage.jsx'));
+const NewCoursePage = lazyPage(() => import('@/pages/NewCoursePage.jsx'));
+const SettingsPage = lazyPage(() => import('@/pages/SettingsPage.jsx'));
+const TodayPage = lazyPage(() => import('@/pages/course/TodayPage.jsx'));
+const SyllabusPage = lazyPage(() => import('@/pages/course/SyllabusPage.jsx'));
+const StudioPage = lazyPage(() => import('@/pages/course/StudioPage.jsx'));
+const LibraryPage = lazyPage(() => import('@/pages/course/LibraryPage.jsx'));
+const ItemPage = lazyPage(() => import('@/pages/course/ItemPage.jsx'));
+const RevisePage = lazyPage(() => import('@/pages/course/RevisePage.jsx'));
+const QuestionBankPage = lazyPage(() => import('@/pages/course/QuestionBankPage.jsx'));
+const MegaBankPage = lazyPage(() => import('@/pages/course/MegaBankPage.jsx'));
+const MockTestsPage = lazyPage(() => import('@/pages/course/MockTestsPage.jsx'));
+const PracticePage = lazyPage(() => import('@/pages/course/PracticePage.jsx'));
+const DataLakePage = lazyPage(() => import('@/pages/course/DataLakePage.jsx'));
 
 function Loading() {
   return (

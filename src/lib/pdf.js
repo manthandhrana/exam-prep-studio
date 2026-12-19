@@ -1,12 +1,14 @@
 // Extract text from a PDF in the browser (pdf.js, lazy-loaded): syllabus uploads and
 // PDFs found by web research.
+import { importWithRetry } from '@/lib/chunks.js';
+
 export async function extractPdfText(file, onProgress) {
   return extractPdfBytes(new Uint8Array(await file.arrayBuffer()), onProgress);
 }
 
 export async function extractPdfBytes(bytes, onProgress, maxPages = Infinity) {
-  const pdfjs = await import('pdfjs-dist');
-  const { default: workerSrc } = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
+  const pdfjs = await importWithRetry(() => import('pdfjs-dist'));
+  const { default: workerSrc } = await importWithRetry(() => import('pdfjs-dist/build/pdf.worker.min.mjs?url'));
   pdfjs.GlobalWorkerOptions.workerSrc = workerSrc;
   const task = pdfjs.getDocument({ data: bytes });
   const doc = await task.promise;

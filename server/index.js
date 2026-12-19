@@ -13,7 +13,8 @@ const dist = path.join(root, 'dist');
 if (fs.existsSync(path.join(dist, 'index.html'))) {
   app.use(express.static(dist, { index: false, maxAge: '1h' }));
   app.use((req, res, next) => {
-    if (req.method !== 'GET' || req.path.startsWith('/api')) return next();
+    // A missing file under /assets (old version after an update) is a real 404, not the page.
+    if (req.method !== 'GET' || req.path.startsWith('/api') || req.path.startsWith('/assets/')) return next();
     res.sendFile(path.join(dist, 'index.html'));
   });
 }
