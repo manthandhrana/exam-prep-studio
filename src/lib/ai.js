@@ -7,6 +7,7 @@ import { manualText } from '@/lib/prompts.js';
 import { isTruncatedJSON } from '@/lib/json.js';
 import { siteForUrl } from '@/lib/constants.js';
 import { hasExtension, extRun, EXT_NEEDED } from '@/lib/extension.js';
+import { startJob, guessLabel } from '@/lib/jobs.js';
 import { SITES as SITE_DRIVERS } from '@server/services/browser/sites.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -14,10 +15,66 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /**
  * @param {string} site   'openai' | 'anthropic' | 'gemini' | 'deepseek' | 'copilot' | 'perplexity'
  * @param {object} req    { system, prompt, attachment?, chatUrl?, raw? }  raw = send prompt as-is
- * @param {object} opt    { onProgress?(info), signal? }
- * @returns {Promise<{text, chatUrl, warning?}>}
+ * @param {object} opt    { onProgress?(info), signal?, label?, validate?(text) }
+ *   label: what this prompt makes, shown in the "AI jobs" panel.
+ *   validate: checks an answer pasted by hand in that panel (throws why it cannot be used).
+ * @returns {Promise<{text, chatUrl, warning?, pasted?}>}
  */
 export async function runOnSite(site, req, opt = {}) {
+  const prompt = req.raw ? req.prompt : manualText(req);
+  // Our own stop switch: the caller's signal, the panel's Stop button, or an answer pasted by hand.
+  const inner = new AbortController();
+  const outerAbort = () => inner.abort();
+  if (opt.signal?.aborted) inner.abort();
+  else opt.signal?.addEventListener('abort', outerAbort, { once: true });
+
+  let usePasted;
+  const pasted = new Promise((resolve) => (usePasted = resolve));
+  const job = startJob({
+    site: (req.chatUrl && siteForUrl(req.chatUrl)) || site,
+    label: opt.label || guessLabel(prompt),
+    prompt: req.attachment ? `${prompt}\n\n[A PDF is attached to this prompt: ${req.attachment.name || 'document.pdf'}]` : prompt,
+    chatUrl: req.chatUrl,
+    cancel: () => inner.abort(),
+    paste: (text) => {
+      if (!String(text || '').trim()) return 'Paste the answer first.';
+      try {
+        opt.validate?.(text);
+      } catch (e) {
+        return `This text cannot be used: ${e.message}`;
+      }
+      usePasted({ text, chatUrl: job.get().chatUrl, pasted: true });
+      setTimeout(() => inner.abort()); // stop the automatic run (after the pasted answer won)
+      return '';
+    },
+  });
+  const sub = {
+    ...opt,
+    signal: inner.signal,
+    prompt,
+    onExtId: (extId) => job.update({ extId }),
+    onProgress: (p) => {
+      job.update({ step: p.step, chars: p.chars ?? job.get().chars, ...(p.chatUrl ? { chatUrl: p.chatUrl } : {}) });
+      opt.onProgress?.(p);
+    },
+  };
+  const run = runDirect(site, req, sub);
+  run.catch(() => {}); // a pasted answer may win the race; the cancelled run is then ignored
+  try {
+    const out = await Promise.race([run, pasted]);
+    job.end({ state: 'done', chars: (out.text || '').length, chatUrl: out.chatUrl || job.get().chatUrl, pasted: Boolean(out.pasted), step: '' });
+    return out;
+  } catch (e) {
+    const stopped = inner.signal.aborted;
+    if (opt.signal?.reason === 'pasted') job.end({ state: 'done', pasted: true, chars: 0, step: '' }); // pasted on the page itself
+    else job.end({ state: stopped ? 'cancelled' : 'error', error: stopped ? 'Stopped.' : e.message, chatUrl: e.chatUrl || job.get().chatUrl });
+    throw e;
+  } finally {
+    opt.signal?.removeEventListener('abort', outerAbort);
+  }
+}
+
+async function runDirect(site, req, opt) {
   if (hasExtension()) return runInExtension(site, req, opt);
   try {
     return await runOnServer(site, req, opt);
@@ -51,17 +108,18 @@ async function runInExtension(site, req, opt) {
         streaming: d.streaming || null,
         fileInput: d.fileInput,
       },
-      prompt: req.raw ? req.prompt : manualText(req),
+      prompt: opt.prompt,
       chatUrl: req.chatUrl || null,
       attachment: req.attachment || null,
       timeoutSec: 600,
     },
     {
       signal: opt.signal,
+      onId: opt.onExtId,
       onUpdate: (p) => {
         if (typeof p.text === 'string') chars = p.text.length;
         if (p.warning) warning = p.warning;
-        opt.onProgress?.({ step: p.step, chars });
+        if (p.step || p.chatUrl) opt.onProgress?.({ step: p.step, chars, chatUrl: p.chatUrl });
       },
     }
   );
@@ -71,7 +129,7 @@ async function runInExtension(site, req, opt) {
 async function runOnServer(site, req, opt) {
   const { job } = await api.bridgeRun({
     provider: site,
-    prompt: req.raw ? req.prompt : manualText(req),
+    prompt: opt.prompt,
     chatUrl: req.chatUrl || undefined,
     attachment: req.attachment,
   });
@@ -90,7 +148,7 @@ async function runOnServer(site, req, opt) {
       if (++failures > 5) throw e;
       continue;
     }
-    opt.onProgress?.({ step: cur.step, chars: cur.chars });
+    opt.onProgress?.({ step: cur.step, chars: cur.chars, chatUrl: cur.chatUrl });
     if (cur.state === 'done') return { text: cur.text, chatUrl: cur.chatUrl, warning: cur.warning };
     if (cur.state === 'error') {
       const err = new Error(cur.error || 'Browser job failed.');
@@ -119,10 +177,14 @@ export function joinContinuation(first, more) {
  * chat once: to continue (answer was cut off) or to resend it inside a code block (page mangled it).
  */
 export async function runAndParse(site, req, parse, opt = {}) {
-  const out = await runOnSite(site, req, opt);
+  const label = opt.label || guessLabel(req.raw ? req.prompt : manualText(req));
+  const out = await runOnSite(site, req, { ...opt, label, validate: parse });
+  // An answer pasted by hand was already checked: use it as it is.
+  if (out.pasted) return { ...out, data: parse(out.text) };
   // A cut-off JSON can often be "repaired" into something readable, but then the rest of the
   // answer is silently lost: ask the same chat to continue instead.
   const cutOff = isTruncatedJSON(out.text);
+  opt = { ...opt, label: `${label} — ${cutOff ? 'continuing the cut-off answer' : 'asking for clean JSON'}` };
   try {
     if (cutOff && out.chatUrl && !opt.signal?.aborted) throw new Error('The answer was cut off.');
     return { ...out, data: parse(out.text), ...(cutOff ? { warning: 'The answer was cut off; the part that arrived was kept.' } : {}) };
@@ -136,6 +198,15 @@ export async function runAndParse(site, req, parse, opt = {}) {
     for (let round = 1; round <= (cut ? 3 : 1); round++) {
       if (round > 1) opt.onProgress?.({ step: `Still cut off — asking the AI to continue (${round}/3)…` });
       again = await runOnSite(site, { raw: true, prompt: cut ? CONTINUE_PROMPT : REFORMAT_PROMPT, chatUrl: again.chatUrl || out.chatUrl }, opt);
+      if (again.pasted) {
+        // Pasted by hand: either the whole answer, or only the rest of it.
+        try {
+          return { ...again, data: parse(again.text) };
+        } catch {
+          text = cut ? joinContinuation(text, again.text) : again.text;
+          break;
+        }
+      }
       text = cut ? joinContinuation(text, again.text) : again.text;
       if (!cut || !isTruncatedJSON(text)) break;
     }

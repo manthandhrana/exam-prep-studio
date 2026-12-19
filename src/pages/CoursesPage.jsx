@@ -1,6 +1,8 @@
+import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Plus, Trash2, BookOpen, Sparkles, CalendarDays, Layers } from 'lucide-react';
-import { useStore, deleteCourse, mergeData, alsoDeletedNote, syncWithServer } from '@/lib/store.js';
+import { Plus, Trash2, BookOpen, Sparkles, CalendarDays, Layers, EyeOff, Eye } from 'lucide-react';
+import { useStore, deleteCourse, mergeData, alsoDeletedNote, syncWithServer, hiddenPublicCount, showHiddenPublic } from '@/lib/store.js';
+import VisibilityToggle from '@/components/course/VisibilityToggle.jsx';
 import { daysUntil, overallStats } from '@/lib/bank.js';
 import { countTopics } from '@/lib/syllabus.js';
 import { buildSample } from '@/lib/sample.js';
@@ -9,6 +11,11 @@ import { Empty } from '@/components/ui/index.jsx';
 export default function CoursesPage() {
   const { courses, items, attempts } = useStore();
   const navigate = useNavigate();
+  const [hiddenCount, setHiddenCount] = useState(0);
+  const refreshHidden = () => hiddenPublicCount().then(setHiddenCount);
+  useEffect(() => {
+    refreshHidden();
+  }, []);
 
   function loadSample() {
     const { course, items: sampleItems } = buildSample();
@@ -24,7 +31,12 @@ export default function CoursesPage() {
           <h1 className="page-title">Your courses</h1>
           <p className="muted mt-1">One course per exam. Add the syllabus once — then generate notes, quick sheets, MCQs, PYQs and mock tests topic-wise or chapter-wise.</p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          {hiddenCount > 0 && (
+            <button className="btn btn-ghost" onClick={() => showHiddenPublic().then(refreshHidden)} title="Shared courses / notes you hid">
+              <Eye size={15} /> Show {hiddenCount} hidden shared
+            </button>
+          )}
           {!courses.some((c) => c.id === 'c_sample') && (
             <button className="btn" onClick={loadSample}>
               <Sparkles size={15} /> Load sample course
@@ -86,13 +98,26 @@ export default function CoursesPage() {
                     )}
                   </div>
                 </Link>
-                <div className="mt-4 flex justify-end">
-                  <button
-                    className="btn btn-ghost btn-sm text-slate-400 hover:text-red-600"
-                    onClick={() => confirm(`Delete "${c.name}" and everything generated for it?${alsoDeletedNote()}`) && deleteCourse(c.id)}
-                  >
-                    <Trash2 size={13} /> Delete
-                  </button>
+                <div className="mt-4 flex items-center justify-between gap-2">
+                  <VisibilityToggle course={c} />
+                  {c.publicCopy ? (
+                    <button
+                      className="btn btn-ghost btn-sm text-slate-400 hover:text-red-600"
+                      onClick={() => confirm(`Hide "${c.name}" from your courses? It stays on the website for others; you can show it again here.`) && Promise.resolve(deleteCourse(c.id)).then(refreshHidden)}
+                    >
+                      <EyeOff size={13} /> Hide
+                    </button>
+                  ) : (
+                    <button
+                      className="btn btn-ghost btn-sm text-slate-400 hover:text-red-600"
+                      onClick={() =>
+                        confirm(`Delete "${c.name}" and everything generated for it?${c.visibility === 'public' ? ' It is removed from the website for everyone too.' : ''}${alsoDeletedNote()}`) &&
+                        deleteCourse(c.id)
+                      }
+                    >
+                      <Trash2 size={13} /> Delete
+                    </button>
+                  )}
                 </div>
               </div>
             );

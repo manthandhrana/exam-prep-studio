@@ -39,6 +39,13 @@ export const api = {
   get: (id) => request('/api/store/get', { body: { id } }),
   remove: (id) => request('/api/store/delete', { body: { id } }),
 
+  // Public courses: written by the owner into the website's own storage (never a Cloudinary
+  // typed into Settings), read by anyone without the access code.
+  siteSave: (id, data) => request('/api/store/save', { body: { id, data }, noCloudHeader: true }),
+  siteGet: (id) => request('/api/store/get', { body: { id }, noCloudHeader: true }),
+  siteRemove: (id) => request('/api/store/delete', { body: { id }, noCloudHeader: true }),
+  publicGet: (id) => request(`/api/public/get?id=${encodeURIComponent(id)}`, { method: 'GET', noCloudHeader: true }),
+
   bridgeStatus: () => request(bridge('/status'), { method: 'GET', noCloudHeader: true }),
   bridgeLaunch: (sites) => request(bridge('/launch'), { body: { sites }, noCloudHeader: true }),
   bridgeResearch: (body) => request(bridge('/research'), { body, noCloudHeader: true }),

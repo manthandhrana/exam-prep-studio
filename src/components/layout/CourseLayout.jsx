@@ -7,6 +7,8 @@ import {
 import { useStore } from '@/lib/store.js';
 import { daysUntil } from '@/lib/bank.js';
 import StorageBadge from '@/components/layout/StorageBadge.jsx';
+import { useRunningCount } from '@/lib/jobs.js';
+import VisibilityToggle from '@/components/course/VisibilityToggle.jsx';
 
 const NAV = [
   { to: '', label: 'Today', icon: CalendarDays, end: true },
@@ -26,6 +28,7 @@ export default function CourseLayout() {
   const [q, setQ] = useState('');
   const [open, setOpen] = useState(false);
   const navigate = useNavigate();
+  const aiRunning = useRunningCount();
   if (!course) return <Navigate to="/" replace />;
   const days = daysUntil(course.examDate);
 
@@ -37,6 +40,9 @@ export default function CourseLayout() {
         </Link>
         <div className="text-[15px] leading-tight font-bold text-white">{course.name}</div>
         {course.exam && course.exam !== course.name && <div className="mt-0.5 text-[11px] text-slate-400">{course.exam}</div>}
+        <div className="mt-2">
+          <VisibilityToggle course={course} dark />
+        </div>
       </div>
       {days !== null && (
         <div className="mx-3 mb-3 flex items-center gap-3 rounded-lg bg-navy-700/70 px-3 py-2">
@@ -75,6 +81,11 @@ export default function CourseLayout() {
             }
           >
             <n.icon size={15} /> {n.label}
+            {n.to === 'studio' && aiRunning > 0 && (
+              <span className="ml-auto rounded-full bg-gold px-1.5 text-[10px] font-bold text-navy-950" title={`${aiRunning} AI job(s) running — see the list in the Study studio`}>
+                {aiRunning}
+              </span>
+            )}
           </NavLink>
         ))}
       </nav>

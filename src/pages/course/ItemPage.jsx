@@ -107,7 +107,7 @@ export default function ItemPage() {
           <button
             className="btn btn-sm btn-danger"
             onClick={() => {
-              if (confirm('Delete this item?' + alsoDeletedNote())) {
+              if (confirm(item.publicCopy ? 'Hide this shared item in your browser? It stays on the website for others.' : 'Delete this item?' + alsoDeletedNote())) {
                 deleteItem(item.id);
                 navigate('../library');
               }

@@ -150,6 +150,7 @@ export default function MegaBankPage() {
       tasks: genTasks,
       sites,
       stop,
+      name: `MCQ mega bank (${total})`,
       onEvent,
       onResult: (r) => {
         addToBank(bank, r.data, r.site, r.task.batch);
@@ -179,6 +180,7 @@ export default function MegaBankPage() {
         sites,
         stop,
         chatReuse: 2,
+        name: 'MCQ mega bank · answer-key check',
         onEvent,
         onResult: (r) => {
           const { ok, bad } = applyVerify(bank, r.task.chunk, r.data, r.site);

@@ -5,6 +5,7 @@ import { Spinner } from '@/components/ui/index.jsx';
 import { lazyPage } from '@/lib/chunks.js';
 import TopLayout from '@/components/layout/TopLayout.jsx';
 import CourseLayout from '@/components/layout/CourseLayout.jsx';
+import { AiJobsDock } from '@/components/ai/AiJobs.jsx';
 
 // Pages are split into their own chunks and loaded on first visit (reloads once if the
 // site was updated meanwhile and a chunk is gone).
@@ -41,6 +42,7 @@ export default function App() {
   const ready = useStore((s) => s.ready);
   if (!ready) return <Loading />;
   return (
+    <>
     <Routes>
       <Route element={<TopLayout />}>
         <Route index element={page(CoursesPage)} />
@@ -62,5 +64,8 @@ export default function App() {
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
+    {/* Running AI prompts, reachable from every page */}
+    <AiJobsDock />
+    </>
   );
 }

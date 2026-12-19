@@ -8,7 +8,8 @@ import { get as idbGet, set as idbSet } from 'idb-keyval';
 import { api } from '@/lib/api.js';
 import { getSettings } from '@/lib/settings.js';
 
-let state = { ready: false, courses: [], items: [], attempts: [], server: null, sync: {}, syncAll: null };
+// publish: courseId -> { state: 'publishing'|'public'|'private'|'error', step?, message?, at }
+let state = { ready: false, courses: [], items: [], attempts: [], server: null, sync: {}, syncAll: null, publish: {} };
 const listeners = new Set();
 
 function emit() {
@@ -51,7 +52,7 @@ export async function initStore() {
   setState({ ready: true, courses: courses || [], items: items || [], attempts: attempts || [] });
   refreshServer();
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && Date.now() - lastSync > 60_000) syncWithServer();
+    if (document.visibilityState === 'visible' && Date.now() - lastSync > 60_000) syncWithServer().then(() => syncPublic());
   });
 }
 
@@ -61,7 +62,9 @@ export async function refreshServer() {
   } catch (e) {
     setState({ server: { ok: false, error: e.message } });
   }
-  syncWithServer();
+  // Your own data first; then the public courses (only those that are not yours).
+  await syncWithServer();
+  await syncPublic();
 }
 
 export const uid = (p = '') => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -166,11 +169,12 @@ async function push(id, data) {
   uploads.delete(id);
 }
 
+// Copies of someone else's public course are never uploaded to your storage.
 function pushCourse(c) {
-  push(storeId.course(c), { kind: 'course', ...c });
+  if (!c.publicCopy) push(storeId.course(c), { kind: 'course', ...c });
 }
 function pushItem(it) {
-  push(storeId.item(it), { kind: 'item', ...it });
+  if (!it.publicCopy) push(storeId.item(it), { kind: 'item', ...it });
 }
 function pushAttempts(courseId) {
   push(storeId.attempts(courseId), {
@@ -206,6 +210,7 @@ export function updateCourse(id, patch) {
   });
   persist();
   if (updated) pushCourse(updated);
+  if (isPublic(updated)) schedulePublish(id);
 }
 
 export function deleteCourse(id) {
@@ -217,6 +222,11 @@ export function deleteCourse(id) {
     attempts: state.attempts.filter((a) => a.courseId !== id),
   });
   persist();
+  if (course?.publicCopy) {
+    // Someone else's public course: only hidden in this browser.
+    return hidePublic(id);
+  }
+  if (isPublic(course)) schedulePublish(id, { now: true }); // the course is gone: unpublished
   if (course) removeRemote(storeId.course(course));
   items.forEach((it) => removeRemote(storeId.item(it)));
   removeRemote(storeId.attempts(id));
@@ -224,11 +234,14 @@ export function deleteCourse(id) {
 }
 
 // ---------- items ----------
+const courseOf = (it) => state.courses.find((c) => c.id === it?.courseId);
+
 export function addItem(item) {
   const it = { id: uid('i_'), createdAt: Date.now(), updatedAt: Date.now(), ...item };
   setState({ items: [it, ...state.items] });
   persist();
   pushItem(it);
+  if (isPublic(courseOf(it))) schedulePublish(it.courseId, { item: it.id });
   return it;
 }
 
@@ -237,13 +250,17 @@ export function updateItem(id, patch) {
   setState({ items: state.items.map((i) => (i.id === id ? (updated = { ...i, ...patch, updatedAt: Date.now() }) : i)) });
   persist();
   if (updated) pushItem(updated);
+  if (updated && !updated.publicCopy && isPublic(courseOf(updated))) schedulePublish(updated.courseId, { item: id });
 }
 
 export function deleteItem(id) {
   const it = state.items.find((i) => i.id === id);
   setState({ items: state.items.filter((i) => i.id !== id) });
   persist();
-  if (it) removeRemote(storeId.item(it));
+  if (!it) return;
+  if (it.publicCopy) return hidePublic(id);
+  removeRemote(storeId.item(it));
+  if (isPublic(courseOf(it))) schedulePublish(it.courseId, { removedItem: id });
 }
 
 // ---------- attempts ----------
@@ -290,10 +307,11 @@ export function exportData(courseId) {
 }
 
 export async function pushAll(onProgress) {
+  const courses = state.courses.filter((c) => !c.publicCopy);
   const jobs = [
-    ...state.courses.map((c) => () => api.save(storeId.course(c), { kind: 'course', ...c })),
-    ...state.items.map((it) => () => api.save(storeId.item(it), { kind: 'item', ...it })),
-    ...state.courses.map((c) => () =>
+    ...courses.map((c) => () => api.save(storeId.course(c), { kind: 'course', ...c })),
+    ...state.items.filter((it) => !it.publicCopy).map((it) => () => api.save(storeId.item(it), { kind: 'item', ...it })),
+    ...courses.map((c) => () =>
       api.save(storeId.attempts(c.id), {
         kind: 'attempts',
         courseId: c.id,
@@ -409,7 +427,7 @@ async function runSync() {
     const localIds = new Set([...state.courses.map(storeId.course), ...state.items.map(storeId.item)]);
 
     // 2. Pull every file this browser does not have, or whose server copy changed since.
-    const tracked = (id) => localIds.has(id) || id.endsWith('/attempts.json') || id.startsWith('examprep/_deleted/');
+    const tracked = (id) => localIds.has(id) || id.endsWith('/attempts.json') || id.startsWith('examprep/_deleted/') || id.startsWith(PUBLIC_DIR);
     const want = files.filter((f) => !tracked(f.id) || remoteAt.get(f.id) > (Number(m.seen.get(f.id)) || 0));
     const courses = [];
     const items = [];
@@ -449,9 +467,10 @@ async function runSync() {
     //    had once but not any more was deleted elsewhere: it is not uploaded again.
     const missing = (id) => m.dirty.has(id) || (!remoteAt.has(id) && !m.seen.has(id));
     const jobs = [];
-    for (const c of state.courses) if (missing(storeId.course(c))) jobs.push(() => push(storeId.course(c), { kind: 'course', ...c }));
-    for (const it of state.items) if (missing(storeId.item(it))) jobs.push(() => push(storeId.item(it), { kind: 'item', ...it }));
-    for (const c of state.courses) {
+    const mine = state.courses.filter((c) => !c.publicCopy);
+    for (const c of mine) if (missing(storeId.course(c))) jobs.push(() => push(storeId.course(c), { kind: 'course', ...c }));
+    for (const it of state.items) if (!it.publicCopy && missing(storeId.item(it))) jobs.push(() => push(storeId.item(it), { kind: 'item', ...it }));
+    for (const c of mine) {
       const id = storeId.attempts(c.id);
       if (state.attempts.some((a) => a.courseId === c.id) && missing(id)) jobs.push(() => pushAttempts(c.id));
     }
@@ -461,4 +480,217 @@ async function runSync() {
   } catch (e) {
     setState({ syncAll: { state: 'error', at: Date.now(), message: e.message } });
   }
+}
+
+// ---------- public courses ----------
+// A course you make public is copied (course + notes/MCQs/sheets, never your test attempts or
+// AI chat links) to examprep/_public/ in the website's storage. Everyone who opens the
+// website, without the access code, gets those courses as read copies in their browser
+// (publicCopy: true): they can study and practise with them; their own changes stay in
+// their browser. Making the course private again deletes the public copy.
+export const PUBLIC_DIR = 'examprep/_public/';
+export const publicId = {
+  index: `${PUBLIC_DIR}index.json`,
+  course: (courseId) => `${PUBLIC_DIR}${courseId}/course.json`,
+  item: (courseId, itemId) => `${PUBLIC_DIR}${courseId}/items/${itemId}.json`,
+};
+
+export const isPublic = (c) => Boolean(c && c.visibility === 'public' && !c.publicCopy);
+
+/** True when this browser can publish: the website's storage is on and the access code (if any) is right. */
+export function canPublish() {
+  const sv = state.server;
+  const st = sv?.storage;
+  return Boolean(sv?.ok && st && st.mode !== 'none' && st.configured && (!sv.accessCodeRequired || sv.accessCodeValid));
+}
+
+function setPub(courseId, value) {
+  setState({ publish: { ...state.publish, [courseId]: value } });
+}
+
+function publicCourse(c) {
+  const { chatUrl, chatUrls, publicCopy, publicVersion, ...rest } = c;
+  return rest;
+}
+
+function publicItem(it) {
+  const { chatUrls, publicCopy, publicVersion, ...rest } = it;
+  const out = { kind: 'public-item', ...rest };
+  if (rest.variants) out.variants = rest.variants.map(({ chatUrl, ...v }) => v);
+  if (rest.report) {
+    const { judgeChat, ...report } = rest.report;
+    out.report = report;
+  }
+  return out;
+}
+
+/** Make a course public (everyone who opens the website sees it) or private again. */
+export function setCourseVisibility(id, makePublic) {
+  updateCourse(id, { visibility: makePublic ? 'public' : 'private' });
+  schedulePublish(id, { all: makePublic, now: true });
+}
+
+/** Publish everything of a public course again (after an error). */
+export const republishCourse = (id) => schedulePublish(id, { all: true, now: true });
+
+const pubQueue = new Map(); // courseId -> { items, removed, all, timer }
+let pubChain = Promise.resolve();
+
+function schedulePublish(courseId, { item, removedItem, all, now } = {}) {
+  let q = pubQueue.get(courseId);
+  if (!q) pubQueue.set(courseId, (q = { items: new Set(), removed: new Set(), all: false, timer: null }));
+  if (item) q.items.add(item);
+  if (removedItem) q.removed.add(removedItem);
+  if (all) q.all = true;
+  clearTimeout(q.timer);
+  setPub(courseId, { ...state.publish[courseId], state: 'publishing', step: '' });
+  // Changes made one after another (a batch of topics, very deep notes) go out together.
+  q.timer = setTimeout(
+    () => {
+      pubQueue.delete(courseId);
+      pubChain = pubChain.then(() => publishNow(courseId, q)).catch(() => {});
+    },
+    now ? 0 : 4000
+  );
+}
+
+const notFound = (e) => /not found|404/i.test(e?.message || '');
+
+async function publishNow(courseId, q) {
+  const c = state.courses.find((x) => x.id === courseId);
+  try {
+    if (!canPublish()) throw new Error('Public courses need the website storage: enter the access code in Settings.');
+    const items = state.items.filter((it) => it.courseId === courseId && !it.publicCopy);
+    if (!isPublic(c)) {
+      // Private again (or deleted): remove every public file of it.
+      const old = await api.siteGet(publicId.course(courseId)).then((r) => r.data, () => null);
+      const ids = new Set([...(old?.items || []).map((x) => x.id), ...items.map((it) => it.id), ...q.removed]);
+      await updateIndex(courseId, null); // first out of the list, so nobody loads it half-deleted
+      await api.siteRemove(publicId.course(courseId)).catch((e) => !notFound(e) && Promise.reject(e));
+      await eachLimited([...ids], 4, (id) => api.siteRemove(publicId.item(courseId, id)).catch(() => {}));
+      setPub(courseId, { state: 'private', at: Date.now() });
+      return;
+    }
+    const send = q.all ? items : items.filter((it) => q.items.has(it.id));
+    let done = 0;
+    await eachLimited(send, 4, async (it) => {
+      await api.siteSave(publicId.item(courseId, it.id), publicItem(it));
+      setPub(courseId, { state: 'publishing', step: `${++done}/${send.length}` });
+    });
+    for (const id of q.removed) await api.siteRemove(publicId.item(courseId, id)).catch(() => {});
+    const version = Date.now();
+    await api.siteSave(publicId.course(courseId), {
+      kind: 'public-course',
+      version,
+      course: publicCourse(c),
+      items: items.map((it) => ({ id: it.id, v: it.updatedAt || it.createdAt || 0 })),
+    });
+    await updateIndex(courseId, { id: courseId, name: c.name, exam: c.exam || '', version, items: items.length });
+    setPub(courseId, { state: 'public', at: Date.now(), items: items.length });
+  } catch (e) {
+    setPub(courseId, { state: 'error', message: e.message, at: Date.now() });
+  }
+}
+
+// The list of public courses. Read back first, so courses made public in another browser stay.
+async function updateIndex(courseId, entry) {
+  let courses = [];
+  try {
+    courses = (await api.siteGet(publicId.index)).data?.courses || [];
+  } catch (e) {
+    if (!notFound(e)) throw e;
+  }
+  const next = courses.filter((x) => x.id !== courseId);
+  if (entry) next.unshift(entry);
+  await api.siteSave(publicId.index, { kind: 'public-index', updatedAt: Date.now(), courses: next });
+}
+
+// ----- visitors: load the public courses -----
+let hidden = null;
+async function hiddenSet() {
+  if (!hidden) hidden = new Set((await idbGet('public:hidden')) || []);
+  return hidden;
+}
+async function hidePublic(id) {
+  (await hiddenSet()).add(id);
+  idbSet('public:hidden', [...hidden]);
+}
+
+/** How many public courses / notes this browser hid (deleted copies). */
+export async function hiddenPublicCount() {
+  return (await hiddenSet()).size;
+}
+
+/** Show the public courses and notes you deleted (hid) again. */
+export async function showHiddenPublic() {
+  hidden = new Set();
+  await idbSet('public:hidden', []);
+  setState({ courses: state.courses.map((c) => (c.publicCopy ? { ...c, publicVersion: null } : c)) }); // check them fully again
+  return syncPublic();
+}
+
+let publicSyncing = null;
+/** Load the public courses that are not yours (new, changed, removed). Safe to call often. */
+export function syncPublic() {
+  if (!state.ready) return Promise.resolve();
+  if (!publicSyncing) publicSyncing = runPublicSync().finally(() => (publicSyncing = null));
+  return publicSyncing;
+}
+
+async function runPublicSync() {
+  const st = state.server?.storage;
+  if (!state.server?.ok || !st || st.mode === 'none' || !st.configured) return;
+  let index;
+  try {
+    index = (await api.publicGet(publicId.index)).data?.courses || [];
+  } catch (e) {
+    if (!notFound(e)) return; // offline: keep what we have
+    index = [];
+  }
+  const hide = await hiddenSet();
+  const owned = new Set(state.courses.filter((c) => !c.publicCopy).map((c) => c.id));
+  const listed = new Set(index.map((x) => x.id));
+  const updates = [];
+  for (const entry of index) {
+    if (owned.has(entry.id) || hide.has(entry.id)) continue;
+    const local = state.courses.find((c) => c.id === entry.id);
+    if (local && local.publicVersion === entry.version) continue;
+    try {
+      const man = (await api.publicGet(publicId.course(entry.id))).data;
+      if (!man?.course) continue;
+      const have = new Map(state.items.filter((it) => it.courseId === entry.id && it.publicCopy).map((it) => [it.id, it]));
+      const want = (man.items || []).filter((x) => !hide.has(x.id) && have.get(x.id)?.publicVersion !== x.v);
+      const got = [];
+      await eachLimited(want, 6, async (x) => {
+        try {
+          const { data } = await api.publicGet(publicId.item(entry.id, x.id));
+          if (data?.id) got.push({ ...stripKind(data), courseId: entry.id, publicCopy: true, publicVersion: x.v });
+        } catch {
+          /* fetched again next time */
+        }
+      });
+      updates.push({
+        // publicVersion only when everything arrived, else it is tried again next time
+        course: { ...man.course, id: entry.id, publicCopy: true, publicVersion: got.length === want.length ? entry.version : null },
+        items: got,
+        keep: new Set((man.items || []).map((x) => x.id)),
+      });
+    } catch {
+      /* try again next time */
+    }
+  }
+  // Courses made private (or hidden): their copies go.
+  const drop = new Set(state.courses.filter((c) => c.publicCopy && (!listed.has(c.id) || hide.has(c.id))).map((c) => c.id));
+  if (!updates.length && !drop.size) return;
+  let courses = state.courses.filter((c) => !drop.has(c.id));
+  let items = state.items.filter((it) => !(it.publicCopy && drop.has(it.courseId)));
+  for (const u of updates) {
+    if (courses.some((c) => c.id === u.course.id && !c.publicCopy)) continue; // became yours meanwhile
+    courses = [u.course, ...courses.filter((c) => c.id !== u.course.id)];
+    const fresh = new Set(u.items.map((it) => it.id));
+    items = [...u.items, ...items.filter((it) => !(it.publicCopy && it.courseId === u.course.id && (fresh.has(it.id) || !u.keep.has(it.id))))];
+  }
+  const byNew = (a, b) => (b.createdAt || 0) - (a.createdAt || 0);
+  setState({ courses: courses.sort(byNew), items: items.sort(byNew) });
+  persist();
 }

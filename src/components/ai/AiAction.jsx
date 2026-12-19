@@ -13,7 +13,8 @@ import { useSettings } from '@/lib/settings.js';
 import { SITES, SITE_BY_ID, siteForUrl } from '@/lib/constants.js';
 import { Alert, Modal, Spinner, copyText } from '@/components/ui/index.jsx';
 
-export default function AiAction({ buildRequest, parse, onDone, chatUrl = '', label = 'Generate', disabled, className = '' }) {
+// jobLabel: what is being made, for the "AI jobs" panel (string, or a function called at start).
+export default function AiAction({ buildRequest, parse, onDone, chatUrl = '', label = 'Generate', jobLabel, disabled, className = '' }) {
   const s = useSettings();
   const [runs, setRuns] = useState({}); // site -> { state, step, chars, error, text, chatUrl, data }
   const runsRef = useRef({});
@@ -30,6 +31,7 @@ export default function AiAction({ buildRequest, parse, onDone, chatUrl = '', la
   const runIdRef = useRef(0);
   const onDoneRef = useRef(onDone);
   onDoneRef.current = onDone;
+  const jobLabelRef = useRef('');
 
   const running = Object.values(runs).some((r) => r.state === 'running');
 
@@ -69,15 +71,16 @@ export default function AiAction({ buildRequest, parse, onDone, chatUrl = '', la
     patch(site, { state: 'running', step: 'Starting…', chars: 0, error: '', pasted: false });
     // Once an answer was pasted by hand for this site, the automatic run no longer counts.
     const byHand = () => runsRef.current[site]?.pasted;
-    const progress = (p) => !byHand() && patch(site, p);
+    const progress = (p) => !byHand() && patch(site, { step: p.step, chars: p.chars });
+    const name = jobLabelRef.current || label;
     try {
       if (continuing) {
-        const out = await runOnSite(site, { prompt: CONTINUE_PROMPT, raw: true, chatUrl: prev.chatUrl }, { signal, onProgress: progress });
+        const out = await runOnSite(site, { prompt: CONTINUE_PROMPT, raw: true, chatUrl: prev.chatUrl }, { signal, onProgress: progress, label: `${name} — continue` });
         if (!byHand()) accept(site, joinContinuation(prev.text, out.text), out.chatUrl);
       } else {
         // Unreadable JSON → the same chat is asked once to continue / resend it in a code block.
-        const out = await runAndParse(site, { ...req, chatUrl: siteForUrl(chatUrl) === site ? chatUrl : undefined }, parse, { signal, onProgress: progress });
-        if (!byHand()) patch(site, { state: 'done', text: out.text, chatUrl: out.chatUrl, data: out.data, error: '' });
+        const out = await runAndParse(site, { ...req, chatUrl: siteForUrl(chatUrl) === site ? chatUrl : undefined }, parse, { signal, onProgress: progress, label: name });
+        if (!byHand()) patch(site, { state: 'done', text: out.text, chatUrl: out.chatUrl, data: out.data, error: '', pasted: Boolean(out.pasted) });
       }
     } catch (e) {
       if (!byHand()) patch(site, { state: 'error', error: e.message, chatUrl: e.chatUrl || prev.chatUrl, text: e.text || prev.text, parseError: Boolean(e.parseError) });
@@ -94,6 +97,7 @@ export default function AiAction({ buildRequest, parse, onDone, chatUrl = '', la
       return;
     }
     reqRef.current = req;
+    jobLabelRef.current = (typeof jobLabel === 'function' ? jobLabel() : jobLabel) || label;
     runIdRef.current += 1;
     if (s.engine === 'manual') {
       runsRef.current = {};
@@ -122,7 +126,7 @@ export default function AiAction({ buildRequest, parse, onDone, chatUrl = '', la
   function takePasted(site) {
     const r = runsRef.current[site] || {};
     if (!accept(site, pasteText, r.chatUrl || '', true)) return; // the row shows why it could not be read
-    ctrlsRef.current[site]?.abort(); // stop waiting for that site
+    ctrlsRef.current[site]?.abort('pasted'); // stop waiting for that site
     setPasteFor('');
     setPasteText('');
     emitDone();

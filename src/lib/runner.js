@@ -13,9 +13,10 @@ import { runAndParse } from '@/lib/ai.js';
  * @param {number} [o.maxTries=3]
  * @param {(ev) => void} [o.onEvent] { type: 'start'|'progress'|'done'|'fail'|'site-down', site, task, ... }
  * @param {(result) => void} [o.onResult]  called after each successful task
+ * @param {string} [o.name]        what the tasks make, for the "AI jobs" panel ("<name> · <task label>")
  * @returns {Promise<{results: Array<{task, site, data, chatUrl}>, failed: Array<{task, error}>}>}
  */
-export async function runTasks({ tasks, sites, stop = {}, chatReuse = 4, maxTries = 3, onEvent, onResult }) {
+export async function runTasks({ tasks, sites, stop = {}, chatReuse = 4, maxTries = 3, onEvent, onResult, name = '' }) {
   const queue = tasks.map((t) => ({ task: t, tries: 0, lastSite: null }));
   const results = [];
   const failed = [];
@@ -44,6 +45,7 @@ export async function runTasks({ tasks, sites, stop = {}, chatReuse = 4, maxTrie
         const req = await task.build();
         const reuse = Boolean(chatUrl) && uses < chatReuse;
         const out = await runAndParse(site, { ...req, chatUrl: reuse ? chatUrl : undefined }, task.parse, {
+          label: [name, task.label].filter(Boolean).join(' · ') + (entry.tries > 1 ? ` (try ${entry.tries})` : ''),
           onProgress: (p) => emit({ type: 'progress', site, task, step: p.step, chars: p.chars }),
         });
         uses = reuse ? uses + 1 : 1;
@@ -57,6 +59,12 @@ export async function runTasks({ tasks, sites, stop = {}, chatReuse = 4, maxTrie
       } catch (e) {
         chatUrl = null; // start clean next time
         uses = 0;
+        if (e.message === 'Cancelled.') {
+          // Stopped by you in the "AI jobs" panel: not retried.
+          emit({ type: 'fail', site, task, error: 'Stopped by you.' });
+          failed.push({ task, error: 'Stopped by you.' });
+          continue;
+        }
         const fatal = /not logged in|extension is not connected|not connected|Chrome not found|bridge not reachable|Failed to fetch/i.test(e.message);
         emit({ type: 'fail', site, task, error: e.message });
         entry.lastSite = site;

@@ -88,6 +88,7 @@ export default function DeepDiveRunner({ course, scope, scopes, mode, language, 
       sites,
       stop: stop.current,
       chatReuse: 3,
+      name: `Very deep notes: ${x.title || scopeTitle(course, x.scope)}`,
       onEvent: (ev) => {
         const p = x.parts[ev.task.index];
         if (ev.type === 'start') Object.assign(p, { status: 'running', site: ev.site, step: 'starting…' });
@@ -115,6 +116,7 @@ export default function DeepDiveRunner({ course, scope, scopes, mode, language, 
       tasks: [{ id: 'outline', label: 'Plan', build: () => buildOutlinePrompt(optsFor(sc)), parse: parseOutline }],
       sites,
       stop: stop.current,
+      name: `Very deep notes: ${scopeTitle(course, sc)}`,
       onEvent: (ev) => {
         st.current.step = `${SITE_BY_ID[ev.site]?.label}: ${ev.step || (ev.type === 'fail' ? ev.error : ev.type)}`;
         render();

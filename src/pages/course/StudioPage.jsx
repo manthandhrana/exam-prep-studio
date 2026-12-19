@@ -6,6 +6,7 @@ import { Globe, Layers, CircleCheck, Scale, ExternalLink, Printer, ListOrdered, 
 import EngineBar from '@/components/ai/EngineBar.jsx';
 import AiAction from '@/components/ai/AiAction.jsx';
 import DeepDiveRunner from '@/components/ai/DeepDiveRunner.jsx';
+import AiJobs from '@/components/ai/AiJobs.jsx';
 import ResearchPanel from '@/components/ai/ResearchPanel.jsx';
 import ScopePicker from '@/components/course/ScopePicker.jsx';
 import ItemContent from '@/components/content/ItemContent.jsx';
@@ -15,7 +16,7 @@ import { MODES, TYPES, TYPE_BY_ID, DEPTHS, DIFFICULTIES, FORMATS, SITE_BY_ID } f
 import { buildPrompt, buildJudgePrompt } from '@/lib/prompts.js';
 import { extractJSON, normalizeFor, isEmptyResult } from '@/lib/json.js';
 import { mergeResults } from '@/lib/merge.js';
-import { runOnSite } from '@/lib/ai.js';
+import { runOnSite, runAndParse } from '@/lib/ai.js';
 import { scopeTitle, findChapter } from '@/lib/syllabus.js';
 import { addItem, updateItem, useStore } from '@/lib/store.js';
 import { useSettings } from '@/lib/settings.js';
@@ -157,7 +158,7 @@ export default function StudioPage() {
         language: settings.language,
         answers: result.variants.map((v) => ({ label: SITE_BY_ID[v.site]?.label || v.site, data: v.data })),
       });
-      const out = await runOnSite(judge, req, { onProgress: (p) => setJudging(p) });
+      const out = await runOnSite(judge, req, { onProgress: (p) => setJudging(p), label: `Final review & merge: ${result.item.title}` });
       const data = parserFor(type)(out.text);
       const report = { ...result.report, judge, judgeChat: out.chatUrl };
       updateItem(result.item.id, { data, report });
@@ -174,7 +175,7 @@ export default function StudioPage() {
     const stop = { stopped: false };
     setBatchState({ stop, done: [], current: null, total: scopes.length });
     const parse = parserFor(type);
-    for (const sc of scopes) {
+    for (const [i, sc] of scopes.entries()) {
       if (stop.stopped) break;
       const name = scopeTitle(course, sc);
       setBatchState((b) => ({ ...b, current: name, step: '' }));
@@ -183,8 +184,12 @@ export default function StudioPage() {
       await Promise.all(
         settings.sites.map(async (site) => {
           try {
-            const out = await runOnSite(site, req, { onProgress: (p) => setBatchState((b) => ({ ...b, step: `${SITE_BY_ID[site].label}: ${p.step}` })) });
-            results.push({ site, data: parse(out.text), chatUrl: out.chatUrl });
+            // A cut-off answer is continued in the same chat (instead of keeping half of it).
+            const out = await runAndParse(site, req, parse, {
+              label: `${titleFor(sc)} (topic ${i + 1}/${scopes.length})`,
+              onProgress: (p) => setBatchState((b) => ({ ...b, step: `${SITE_BY_ID[site].label}: ${p.step}` })),
+            });
+            results.push({ site, data: out.data, chatUrl: out.chatUrl });
           } catch {
             /* skipped for this topic */
           }
@@ -402,6 +407,7 @@ export default function StudioPage() {
           ) : (
             <AiAction
               label={`Generate ${tdef.short}`}
+              jobLabel={() => titleFor(scope)}
               disabled={!scopeReady}
               chatUrl={chatUrl}
               buildRequest={() => requestFor(scope)}
@@ -437,6 +443,8 @@ export default function StudioPage() {
               )}
             </div>
           )}
+          {/* Every AI prompt running right now (from this page or any other), with its controls */}
+          <AiJobs className="no-print" />
         </div>
       </div>
 

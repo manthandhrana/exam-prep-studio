@@ -90,6 +90,12 @@ async function handlePage(port, mine, { id, type, payload }) {
     return post(port, { id, kind: 'done', result: { ok: true } });
   }
   if (type === 'fetch-pdf') return post(port, { id, kind: 'done', result: await fetchPdf(payload?.url) });
+  if (type === 'show') {
+    // "Show tab" in the site's AI jobs panel: bring that prompt's AI tab to the front.
+    const tabId = running.get(payload?.id)?.tabId;
+    if (tabId) await focusTab(tabId);
+    return post(port, { id, kind: 'done', result: { ok: Boolean(tabId) } });
+  }
 
   const report = pageReporter(port, id);
   const st = { cancelled: false };
@@ -646,6 +652,7 @@ async function runJob(job, report, st) {
     await report({ step: `Opening ${job.chatUrl ? 'your chat' : 'a new chat'} on ${site.label}…` });
     check();
     tabId = await openTab(job);
+    st.tabId = tabId;
     await waitLoaded(tabId);
     await sleep(1500);
     if (LOGIN_URL.test((await chrome.tabs.get(tabId)).url || '')) throw loginError(site);
@@ -728,7 +735,7 @@ async function runJob(job, report, st) {
       }
       if (Date.now() - pushedAt > 1500) {
         pushedAt = Date.now();
-        await report({ step: `${site.label} is writing… ${last.length.toLocaleString()} characters`, text: last });
+        await report({ step: `${site.label} is writing… ${last.length.toLocaleString()} characters`, text: last, chatUrl: now.url || undefined });
       }
       const stableMs = Date.now() - stableSince;
       // A hidden tab may stop drawing the answer: bring it on screen and keep reading.

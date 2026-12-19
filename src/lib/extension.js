@@ -55,9 +55,10 @@ const send = (msg) => window.postMessage({ __examPrep: 'page', ...msg }, window.
  * One request to the extension. onUpdate gets progress patches ({ step, text, results, warning }).
  * Resolves with the final result; rejects with the extension's error (err.chatUrl when known).
  */
-function request(type, payload, { onUpdate, signal, timeoutMs } = {}) {
+function request(type, payload, { onUpdate, signal, timeoutMs, onId } = {}) {
   if (!hasExtension()) return Promise.reject(new Error(EXT_NEEDED));
   const id = newId();
+  onId?.(id);
   return new Promise((resolve, reject) => {
     let timer = null;
     const finish = () => {
@@ -108,3 +109,6 @@ export const extFetchPdf = (url) => request('fetch-pdf', { url }, { timeoutMs: 9
 
 /** Open web pages (e.g. every AI site, to check you are logged in). */
 export const extOpen = (urls) => request('open', { urls }, { timeoutMs: 15_000 });
+
+/** Bring the AI tab of a running prompt to the front (extension 1.4+). Resolves { ok }. */
+export const extShow = (runId) => request('show', { id: runId }, { timeoutMs: 8000 });
