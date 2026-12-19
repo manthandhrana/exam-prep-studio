@@ -1,0 +1,47 @@
+{
+  "name": "exam-prep-studio",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "AI-powered competitive exam prep studio: syllabus to notes, quick sheets, MCQs, PYQs, problems, case studies and mock tests.",
+  "workspaces": [
+    "server/core",
+    "server/routes",
+    "server/services",
+    "server/lib"
+  ],
+  "scripts": {
+    "dev": "concurrently -n api,web,chrome -c magenta,cyan,yellow \"node --watch server/index.js\" \"vite\" \"node scripts/open-app.js http://localhost:5173\"",
+    "dev:web": "vite",
+    "dev:api": "node --watch server/index.js",
+    "chrome": "node scripts/start-chrome.js",
+    "bridge": "node server/index.js",
+    "build": "vite build",
+    "start": "node server/index.js",
+    "preview": "npm run build && npm start",
+    "app": "concurrently -n app,chrome -c magenta,yellow \"node server/index.js\" \"node scripts/open-app.js http://localhost:8787\""
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "idb-keyval": "^6.3.0",
+    "jsonrepair": "^3.15.0",
+    "katex": "^0.19.1",
+    "lucide-react": "^1.94.0",
+    "pdfjs-dist": "^6.5.438",
+    "playwright-core": "^1.66.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.8"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@vitejs/plugin-react": "^6.3.1",
+    "concurrently": "^10.1.0",
+    "tailwindcss": "^4.3.5",
+    "vite": "^8.4.4"
+  }
+}

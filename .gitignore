@@ -1,0 +1,9 @@
+node_modules
+dist
+.env
+.env.local
+data/
+*.log
+.vercel
+__pycache__/
+tools/extractor/out/

@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "baseUrl": ".",
+    "paths": {
+      "@/*": [
+        "src/*"
+      ],
+      "@server/*": [
+        "server/*"
+      ]
+    }
+  },
+  "include": [
+    "src",
+    "server",
+    "api"
+  ]
+}

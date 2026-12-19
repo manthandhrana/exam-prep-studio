@@ -1,0 +1,25 @@
+# Render Blueprint: New → Blueprint → pick this repo. Fill the secret env vars in the dashboard.
+# Note: the browser bridge (remote debugging) needs YOUR Chrome, so it runs on your PC
+# (npm run dev / npm run bridge). The hosted app talks to it via Settings → Bridge URL.
+services:
+  - type: web
+    name: exam-prep-studio
+    runtime: node
+    plan: free
+    buildCommand: npm install --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: 22
+      - key: STORAGE
+        value: cloudinary
+      - key: CLOUDINARY_URL
+        sync: false
+      - key: APP_ACCESS_CODE
+        sync: false
+    # Want STORAGE=local on Render instead? Use a paid plan, add a disk, and set LOCAL_DATA_DIR=/var/data
+    # disk:
+    #   name: data
+    #   mountPath: /var/data
+    #   sizeGB: 1
