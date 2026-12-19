@@ -29,8 +29,9 @@ export const SITES = {
     hosts: ['gemini.google.com'],
     input: ['rich-textarea .ql-editor', 'div.ql-editor[contenteditable="true"]', 'div[contenteditable="true"]', 'textarea'],
     send: ['button[aria-label*="Send"]', 'button.send-button'],
-    stop: ['button[aria-label*="Stop"]'],
-    response: ['model-response message-content', 'model-response .markdown', 'model-response'],
+    stop: ['button[aria-label*="Stop"]', 'button[aria-label*="stop" i]', 'button.stop', 'mat-icon[fonticon="stop"]', '[data-mat-icon-name="stop"]'],
+    // 2026 layout: model-response > … > structured-content-container.model-response-text > message-content
+    response: ['model-response message-content', 'model-response .markdown', '.model-response-text', '[id^="message-content-id"]', 'model-response'],
   },
   deepseek: {
     label: 'DeepSeek',

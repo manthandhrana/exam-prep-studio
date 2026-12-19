@@ -2,9 +2,11 @@
 // Browser mode: every selected site gets the prompt in its own tab (parallel), with
 // live progress, per-site retry and "Continue" for cut-off answers.
 // Manual mode: copy the prompt, paste one or more answers back.
+// "Paste answer" on a site's row: the AI answered but the answer could not be read
+// automatically — copy it from the AI tab and paste it here.
 // onDone(results, { runId }) receives every successful answer: [{ site, data, text, chatUrl }].
 import { useRef, useState, useEffect } from 'react';
-import { Sparkles, Square, Copy, ExternalLink, RotateCcw, FastForward, Check, CircleCheck, CircleX, Plus } from 'lucide-react';
+import { Sparkles, Square, Copy, ExternalLink, RotateCcw, FastForward, Check, CircleCheck, CircleX, Plus, ClipboardPaste } from 'lucide-react';
 import { runOnSite, runAndParse, CONTINUE_PROMPT, joinContinuation } from '@/lib/ai.js';
 import { manualText } from '@/lib/prompts.js';
 import { useSettings } from '@/lib/settings.js';
@@ -21,7 +23,9 @@ export default function AiAction({ buildRequest, parse, onDone, chatUrl = '', la
   const [pasted, setPasted] = useState('');
   const [pasteSite, setPasteSite] = useState(s.sites[0]);
   const [copied, setCopied] = useState(false);
-  const abortRef = useRef(null);
+  const [pasteFor, setPasteFor] = useState(''); // site whose answer is being pasted by hand
+  const [pasteText, setPasteText] = useState('');
+  const ctrlsRef = useRef({}); // site -> AbortController
   const reqRef = useRef(null);
   const runIdRef = useRef(0);
   const onDoneRef = useRef(onDone);
@@ -49,10 +53,10 @@ export default function AiAction({ buildRequest, parse, onDone, chatUrl = '', la
     if (ok.length) onDoneRef.current(ok, { runId: runIdRef.current });
   }
 
-  function accept(site, text, chatUrlOut) {
+  function accept(site, text, chatUrlOut, byHand = false) {
     try {
       const data = parse(text);
-      patch(site, { state: 'done', text, chatUrl: chatUrlOut, data, error: '' });
+      patch(site, { state: 'done', text, chatUrl: chatUrlOut, data, error: '', pasted: byHand });
       return true;
     } catch (e) {
       patch(site, { state: 'error', text, chatUrl: chatUrlOut, error: e.message, parseError: true });
@@ -62,18 +66,21 @@ export default function AiAction({ buildRequest, parse, onDone, chatUrl = '', la
 
   async function runSite(site, req, signal, continuing = false) {
     const prev = runsRef.current[site] || {};
-    patch(site, { state: 'running', step: 'Starting…', chars: 0, error: '' });
+    patch(site, { state: 'running', step: 'Starting…', chars: 0, error: '', pasted: false });
+    // Once an answer was pasted by hand for this site, the automatic run no longer counts.
+    const byHand = () => runsRef.current[site]?.pasted;
+    const progress = (p) => !byHand() && patch(site, p);
     try {
       if (continuing) {
-        const out = await runOnSite(site, { prompt: CONTINUE_PROMPT, raw: true, chatUrl: prev.chatUrl }, { signal, onProgress: (p) => patch(site, p) });
-        accept(site, joinContinuation(prev.text, out.text), out.chatUrl);
+        const out = await runOnSite(site, { prompt: CONTINUE_PROMPT, raw: true, chatUrl: prev.chatUrl }, { signal, onProgress: progress });
+        if (!byHand()) accept(site, joinContinuation(prev.text, out.text), out.chatUrl);
       } else {
         // Unreadable JSON → the same chat is asked once to continue / resend it in a code block.
-        const out = await runAndParse(site, { ...req, chatUrl: siteForUrl(chatUrl) === site ? chatUrl : undefined }, parse, { signal, onProgress: (p) => patch(site, p) });
-        patch(site, { state: 'done', text: out.text, chatUrl: out.chatUrl, data: out.data, error: '' });
+        const out = await runAndParse(site, { ...req, chatUrl: siteForUrl(chatUrl) === site ? chatUrl : undefined }, parse, { signal, onProgress: progress });
+        if (!byHand()) patch(site, { state: 'done', text: out.text, chatUrl: out.chatUrl, data: out.data, error: '' });
       }
     } catch (e) {
-      patch(site, { state: 'error', error: e.message, chatUrl: e.chatUrl || prev.chatUrl, text: e.text || prev.text, parseError: Boolean(e.parseError) });
+      if (!byHand()) patch(site, { state: 'error', error: e.message, chatUrl: e.chatUrl || prev.chatUrl, text: e.text || prev.text, parseError: Boolean(e.parseError) });
     }
   }
 
@@ -96,18 +103,28 @@ export default function AiAction({ buildRequest, parse, onDone, chatUrl = '', la
       setPasted('');
       return;
     }
-    const ctrl = new AbortController();
-    abortRef.current = ctrl;
+    ctrlsRef.current = Object.fromEntries(s.sites.map((site) => [site, new AbortController()]));
     runsRef.current = {};
     setRuns({});
-    await Promise.all(s.sites.map((site) => runSite(site, req, ctrl.signal)));
+    setPasteFor('');
+    await Promise.all(s.sites.map((site) => runSite(site, req, ctrlsRef.current[site].signal)));
     emitDone();
   }
 
   async function retry(site, continuing) {
     const ctrl = new AbortController();
-    abortRef.current = ctrl;
+    ctrlsRef.current = { ...ctrlsRef.current, [site]: ctrl };
+    if (pasteFor === site) setPasteFor('');
     await runSite(site, reqRef.current, ctrl.signal, continuing);
+    emitDone();
+  }
+
+  function takePasted(site) {
+    const r = runsRef.current[site] || {};
+    if (!accept(site, pasteText, r.chatUrl || '', true)) return; // the row shows why it could not be read
+    ctrlsRef.current[site]?.abort(); // stop waiting for that site
+    setPasteFor('');
+    setPasteText('');
     emitDone();
   }
 
@@ -141,7 +158,7 @@ export default function AiAction({ buildRequest, parse, onDone, chatUrl = '', la
         {running && (
           <>
             <span className="text-xs text-slate-500">{elapsed}s · long notes can take 1–4 min</span>
-            <button className="btn btn-sm btn-danger" onClick={() => abortRef.current?.abort()}>
+            <button className="btn btn-sm btn-danger" onClick={() => Object.values(ctrlsRef.current).forEach((c) => c.abort())}>
               <Square size={12} /> Cancel
             </button>
           </>
@@ -154,7 +171,8 @@ export default function AiAction({ buildRequest, parse, onDone, chatUrl = '', la
             const r = runs[site];
             const meta = SITE_BY_ID[site];
             return (
-              <div key={site} className="flex flex-wrap items-center gap-2 px-3 py-2 text-xs">
+              <div key={site} className="px-3 py-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
                 <span className="w-20 font-semibold" style={{ color: meta?.color }}>
                   {meta?.label}
                 </span>
@@ -166,7 +184,7 @@ export default function AiAction({ buildRequest, parse, onDone, chatUrl = '', la
                 )}
                 {r.state === 'done' && (
                   <span className="flex items-center gap-1 text-emerald-700">
-                    <CircleCheck size={13} /> Answer received ({(r.text || '').length.toLocaleString()} chars)
+                    <CircleCheck size={13} /> {r.pasted ? 'Answer pasted' : 'Answer received'} ({(r.text || '').length.toLocaleString()} chars)
                   </span>
                 )}
                 {r.state === 'error' && (
@@ -184,10 +202,45 @@ export default function AiAction({ buildRequest, parse, onDone, chatUrl = '', la
                     )}
                   </>
                 )}
+                {(r.state === 'error' || r.state === 'running') && (
+                  <button
+                    className="btn btn-sm"
+                    title={`${meta?.label} answered but it is not picked up? Copy the answer from its tab and paste it here.`}
+                    onClick={() => {
+                      setPasteFor(pasteFor === site ? '' : site);
+                      setPasteText('');
+                    }}
+                  >
+                    <ClipboardPaste size={12} /> Paste answer
+                  </button>
+                )}
                 {r.chatUrl && (
                   <a className="ml-auto text-slate-400 hover:text-navy-700" href={r.chatUrl} target="_blank" rel="noreferrer" title="Open this chat">
                     <ExternalLink size={12} />
                   </a>
+                )}
+                </div>
+                {pasteFor === site && (
+                  <div className="mt-2 space-y-2">
+                    <p className="text-slate-500">
+                      In the {meta?.label} tab, click the copy button under the answer (or select the whole answer and copy it), then paste it here.
+                    </p>
+                    <textarea
+                      autoFocus
+                      className="input h-40 font-mono text-xs"
+                      placeholder={`Paste ${meta?.label}'s full answer here…`}
+                      value={pasteText}
+                      onChange={(e) => setPasteText(e.target.value)}
+                    />
+                    <div className="flex justify-end gap-2">
+                      <button className="btn btn-sm" onClick={() => setPasteFor('')}>
+                        Cancel
+                      </button>
+                      <button className="btn btn-sm btn-primary" disabled={!pasteText.trim()} onClick={() => takePasted(site)}>
+                        <Check size={12} /> Use this answer
+                      </button>
+                    </div>
+                  </div>
                 )}
               </div>
             );

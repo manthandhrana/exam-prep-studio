@@ -1,12 +1,14 @@
 // App data store: courses, generated items (notes, quick sheets, question sets...)
 // and practice attempts. Persisted in IndexedDB; mirrored to server storage
-// (local disk or Cloudinary, per .env) when auto-sync is on.
+// (local disk or Cloudinary, per .env) when auto-sync is on. On every start (and when
+// the tab comes back after a while) it also syncs both ways, so a reload or another
+// browser shows everything that was saved.
 import { useSyncExternalStore } from 'react';
 import { get as idbGet, set as idbSet } from 'idb-keyval';
 import { api } from '@/lib/api.js';
 import { getSettings } from '@/lib/settings.js';
 
-let state = { ready: false, courses: [], items: [], attempts: [], server: null, sync: {} };
+let state = { ready: false, courses: [], items: [], attempts: [], server: null, sync: {}, syncAll: null };
 const listeners = new Set();
 
 function emit() {
@@ -48,6 +50,9 @@ export async function initStore() {
   const [courses, items, attempts] = await Promise.all([idbGet('courses'), idbGet('items'), idbGet('attempts')]);
   setState({ ready: true, courses: courses || [], items: items || [], attempts: attempts || [] });
   refreshServer();
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && Date.now() - lastSync > 60_000) syncWithServer();
+  });
 }
 
 export async function refreshServer() {
@@ -56,6 +61,7 @@ export async function refreshServer() {
   } catch (e) {
     setState({ server: { ok: false, error: e.message } });
   }
+  syncWithServer();
 }
 
 export const uid = (p = '') => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -81,15 +87,57 @@ function markSync(key, value) {
   setState({ sync: { ...state.sync, [key]: value } });
 }
 
+// ---------- what the server already has (per storage backend, kept in IndexedDB) ----------
+// seen:  file id -> server time of the version this browser has (pulled or pushed)
+// dirty: file ids whose last upload failed (sent again on the next sync)
+function backendKey() {
+  const s = getSettings();
+  if (s.cloudinaryUrl) return 'cloudinary:' + (s.cloudinaryUrl.split('@')[1] || '').trim();
+  const st = state.server?.storage;
+  return st ? `${st.mode}:${st.cloudName || st.dir || ''}` : '';
+}
+let meta = null;
+async function syncMeta() {
+  const key = backendKey();
+  if (!meta || meta.key !== key) {
+    const saved = (await idbGet('sync:' + key)) || {};
+    meta = { key, seen: new Map(Object.entries(saved.seen || {})), dirty: new Set(saved.dirty || []) };
+  }
+  return meta;
+}
+let metaTimer;
+function saveMeta() {
+  clearTimeout(metaTimer);
+  const m = meta;
+  metaTimer = setTimeout(() => m && idbSet('sync:' + m.key, { seen: Object.fromEntries(m.seen), dirty: [...m.dirty] }), 300);
+}
+
+// One upload at a time per file; a save made meanwhile is sent right after (latest wins).
+const uploads = new Map(); // id -> { next }
 async function push(id, data) {
   if (!serverStorageOn()) return;
-  markSync(id, { state: 'saving' });
-  try {
-    const r = await api.save(id, data);
-    markSync(id, { state: 'saved', url: r.url, at: Date.now(), mode: r.mode });
-  } catch (e) {
-    markSync(id, { state: 'error', message: e.message });
+  const busy = uploads.get(id);
+  if (busy) {
+    busy.next = data;
+    return;
   }
+  const slot = { next: null };
+  uploads.set(id, slot);
+  for (let cur = data; cur; cur = slot.next, slot.next = null) {
+    markSync(id, { state: 'saving' });
+    const m = await syncMeta();
+    try {
+      const r = await api.save(id, cur);
+      m.seen.set(id, Date.parse(r.updatedAt) || Date.now());
+      m.dirty.delete(id);
+      markSync(id, { state: 'saved', url: r.url, at: Date.now(), mode: r.mode });
+    } catch (e) {
+      m.dirty.add(id);
+      markSync(id, { state: 'error', message: e.message });
+    }
+    saveMeta();
+  }
+  uploads.delete(id);
 }
 
 function pushCourse(c) {
@@ -259,4 +307,74 @@ export async function pullAll(onProgress) {
 
 function stripKind({ kind, ...rest }) {
   return rest;
+}
+
+// ---------- two-way sync ----------
+let syncing = null;
+let lastSync = 0;
+
+/** Pull what other browsers saved; upload what the server never got. Safe to call often. */
+export function syncWithServer() {
+  if (!state.ready || !serverStorageOn()) return Promise.resolve(null);
+  if (!syncing) {
+    syncing = runSync().finally(() => {
+      syncing = null;
+      lastSync = Date.now();
+    });
+  }
+  return syncing;
+}
+
+async function eachLimited(list, n, fn) {
+  let next = 0;
+  const worker = async () => {
+    while (next < list.length) await fn(list[next++]);
+  };
+  await Promise.all(Array.from({ length: Math.min(n, list.length) }, worker));
+}
+
+async function runSync() {
+  setState({ syncAll: { state: 'syncing', at: Date.now() } });
+  try {
+    const m = await syncMeta();
+    const { files } = await api.list('examprep/');
+    const remoteAt = new Map(files.map((f) => [f.id, Date.parse(f.updatedAt) || 1]));
+    const localIds = new Set([...state.courses.map(storeId.course), ...state.items.map(storeId.item)]);
+
+    // 1. Pull every file this browser does not have, or whose server copy changed since.
+    const want = files.filter((f) => !(localIds.has(f.id) || f.id.endsWith('/attempts.json')) || remoteAt.get(f.id) > (Number(m.seen.get(f.id)) || 0));
+    const courses = [];
+    const items = [];
+    const attempts = [];
+    await eachLimited(want, 6, async (f) => {
+      try {
+        const { data } = await api.get(f.id);
+        if (data?.kind === 'course') courses.push(stripKind(data));
+        else if (data?.kind === 'item') items.push(stripKind(data));
+        else if (data?.kind === 'attempts') attempts.push(...(data.attempts || []));
+        else return;
+        m.seen.set(f.id, remoteAt.get(f.id));
+      } catch {
+        /* unreadable file: try again next time */
+      }
+    });
+    const pulled = mergeData({ courses, items, attempts });
+
+    // 2. Upload what the server never got (saved offline, before the access code was typed,
+    //    or before this storage was switched on) and uploads that failed. A file the server
+    //    had once but not any more was deleted in another browser: it is not uploaded again.
+    const missing = (id) => m.dirty.has(id) || (!remoteAt.has(id) && !m.seen.has(id));
+    const jobs = [];
+    for (const c of state.courses) if (missing(storeId.course(c))) jobs.push(() => push(storeId.course(c), { kind: 'course', ...c }));
+    for (const it of state.items) if (missing(storeId.item(it))) jobs.push(() => push(storeId.item(it), { kind: 'item', ...it }));
+    for (const c of state.courses) {
+      const id = storeId.attempts(c.id);
+      if (state.attempts.some((a) => a.courseId === c.id) && missing(id)) jobs.push(() => pushAttempts(c.id));
+    }
+    await eachLimited(jobs, 4, (job) => job());
+    saveMeta();
+    setState({ syncAll: { state: 'done', at: Date.now(), pulled: pulled.courses + pulled.items, pushed: jobs.length } });
+  } catch (e) {
+    setState({ syncAll: { state: 'error', at: Date.now(), message: e.message } });
+  }
 }

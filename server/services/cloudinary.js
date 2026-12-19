@@ -66,7 +66,8 @@ export async function listRaw(creds, prefix) {
     });
     const data = await readJSON(res);
     for (const r of data.resources || []) {
-      out.push({ publicId: r.public_id, url: r.secure_url, bytes: r.bytes, createdAt: r.created_at });
+      // version = Unix time of the latest upload (overwrites included).
+      out.push({ publicId: r.public_id, url: r.secure_url, bytes: r.bytes, createdAt: r.created_at, version: r.version });
     }
     cursor = data.next_cursor;
   } while (cursor && out.length < 5000);

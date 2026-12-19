@@ -90,6 +90,24 @@
   @page {
     margin: 12mm;
   }
+  /* The app scrolls inside a full-height box on screen; on paper everything must flow
+     onto as many pages as it needs (otherwise only the first page is printed). */
+  html,
+  body,
+  #root {
+    height: auto !important;
+    overflow: visible !important;
+  }
+  .print-flow {
+    display: block !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+  }
+  pre {
+    overflow: visible !important;
+    white-space: pre-wrap !important;
+  }
   body {
     background: white !important;
   }

@@ -301,8 +301,20 @@ function pageAct(action, site, payload) {
       els = all(s);
       if (els.length) break;
     }
-    const el = els[els.length - 1];
+    let el = els[els.length - 1];
     let text = '';
+    if (!el) {
+      // The site changed its layout and no answer selector matches: fall back to the last
+      // JSON code block on the page (every prompt of this app asks for JSON), outside the message box.
+      const box = getInput();
+      const pre = all('pre')
+        .filter((p) => !(box && box.contains(p)) && /^\s*[[{]/.test(p.textContent || '') && (p.textContent || '').length > 40)
+        .pop();
+      if (pre) {
+        el = pre;
+        els = [pre];
+      }
+    }
     if (el) {
       // A code block is copied verbatim — prefer it (it holds the JSON).
       const codes = [...el.querySelectorAll('pre code, pre')].map((c) => c.textContent || '').filter((t) => t.includes('{'));
@@ -317,6 +329,8 @@ function pageAct(action, site, payload) {
       count: els.length,
       text: text.trim(),
       busy: streaming || Boolean(lastVisible(site.stop)),
+      // A hidden page (background tab, window covered or minimised) may not draw the answer at all.
+      hidden: document.visibilityState === 'hidden',
       inputLen: inputText(getInput()).trim().length,
       url: location.href,
     };
@@ -489,6 +503,31 @@ async function focusTab(tabId) {
   await chrome.windows.update(t.windowId, { focused: true }).catch(() => {});
 }
 
+// AI sites draw their answer only while the page is on screen. When an AI tab is hidden and
+// nothing new arrives, its window is brought to the front; once every job is finished, the
+// window you were using (the app) comes back to the front.
+let goBackTo = null; // { windowId, tabId } of what you were looking at before
+
+async function bringForward(tabId) {
+  const t = await chrome.tabs.get(tabId).catch(() => null);
+  if (!t) return;
+  if (!goBackTo) {
+    const [cur] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []);
+    if (cur && cur.id !== tabId) goBackTo = { windowId: cur.windowId, tabId: cur.id };
+  }
+  await chrome.tabs.update(tabId, { active: true }).catch(() => {});
+  const w = await chrome.windows.get(t.windowId).catch(() => null);
+  await chrome.windows.update(t.windowId, w?.state === 'minimized' ? { state: 'normal', focused: true } : { focused: true }).catch(() => {});
+}
+
+async function giveFocusBack() {
+  if (!goBackTo || running.size > 0) return;
+  const { windowId, tabId } = goBackTo;
+  goBackTo = null;
+  await chrome.tabs.update(tabId, { active: true }).catch(() => {});
+  await chrome.windows.update(windowId, { focused: true }).catch(() => {});
+}
+
 async function openUrls(urls) {
   for (const [i, url] of urls.entries()) await chrome.tabs.create({ url, active: i === 0 });
 }
@@ -577,6 +616,11 @@ async function runJob(job, report, st) {
             resends++;
             await act(tabId, 'submit', site, { nearby: resends > 1 || !site.send?.length }).catch(() => {});
           }
+          if (now.hidden && Date.now() - sentAt > 6000 && Date.now() - nudgedAt > 20_000) {
+            nudgedAt = Date.now();
+            await report({ step: `${site.label} tab is hidden, bringing it to the front so it can write…` });
+            await bringForward(tabId);
+          }
           continue;
         }
         stableSince = Date.now();
@@ -590,15 +634,23 @@ async function runJob(job, report, st) {
         await report({ step: `${site.label} is writing… ${last.length.toLocaleString()} characters`, text: last });
       }
       const stableMs = Date.now() - stableSince;
-      if (last && !now.busy && stableMs >= 3500) break;
-      // A tab in the background may stop painting: bring it to the front of the AI window now and then.
-      if (now.busy && stableMs >= 8000 && Date.now() - nudgedAt > 15_000) {
+      // A hidden tab may stop drawing the answer: bring it on screen and keep reading.
+      if (now.hidden && stableMs >= 5000 && Date.now() - nudgedAt > 20_000) {
         nudgedAt = Date.now();
-        await chrome.tabs.update(tabId, { active: true }).catch(() => {});
+        await bringForward(tabId);
+        continue;
       }
+      if (last && !now.busy && stableMs >= 3500 && (!now.hidden || stableMs >= 20_000)) break;
       if (last && stableMs >= 120_000) break; // stuck "busy" indicator
     }
-    if (!last) throw new Error(`${site.label} did not answer within ${Math.round(timeoutMs / 1000)} s.`);
+    if (!last) {
+      // Last look with the tab on screen before giving up.
+      await bringForward(tabId);
+      await sleep(5000);
+      const r = await act(tabId, 'read', site).catch(() => null);
+      if (r?.text && r.text !== before.text) last = r.text;
+    }
+    if (!last) throw new Error(`Could not read ${site.label}'s answer within ${Math.round(timeoutMs / 1000)} s. If the answer is there in the ${site.label} tab, copy it and click "Paste answer".`);
     const tab = await chrome.tabs.get(tabId).catch(() => null);
     await report({ state: 'done', text: last, chatUrl: tab?.url || null });
   } catch (e) {
@@ -608,6 +660,7 @@ async function runJob(job, report, st) {
   } finally {
     running.delete(job.id);
     setStatus();
+    giveFocusBack();
   }
 }
 

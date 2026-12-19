@@ -60,7 +60,7 @@ const local = {
     await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.writeFile(file, JSON.stringify(data), 'utf8');
     const st = await fs.stat(file);
-    return { id, url: null, bytes: st.size };
+    return { id, url: null, bytes: st.size, updatedAt: st.mtime.toISOString() };
   },
   async list(prefix) {
     const base = localDir();
@@ -105,11 +105,11 @@ function cloud(creds) {
   return {
     async save(id, data) {
       const r = await uploadJSON(creds, id, data);
-      return { id: r.publicId, url: r.url, bytes: r.bytes };
+      return { id: r.publicId, url: r.url, bytes: r.bytes, updatedAt: new Date((r.version || Date.now() / 1000) * 1000).toISOString() };
     },
     async list(prefix) {
       const files = await listRaw(creds, prefix);
-      return files.map((f) => ({ id: f.publicId, url: f.url, bytes: f.bytes, updatedAt: f.createdAt }));
+      return files.map((f) => ({ id: f.publicId, url: f.url, bytes: f.bytes, updatedAt: f.version ? new Date(f.version * 1000).toISOString() : f.createdAt }));
     },
     async get(id) {
       const res = await fetch(`https://res.cloudinary.com/${creds.cloudName}/raw/upload/${id}?_=${Date.now()}`, {
