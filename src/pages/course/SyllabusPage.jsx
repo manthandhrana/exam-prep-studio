@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useNavigate, useOutletContext } from 'react-router-dom';
 import { Save, ChevronDown, ChevronRight } from 'lucide-react';
 import SyllabusEditor from '@/components/course/SyllabusEditor.jsx';
+import SyllabusUpdate from '@/components/course/SyllabusUpdate.jsx';
 import { Field, Alert } from '@/components/ui/index.jsx';
 import { updateCourse, useStore } from '@/lib/store.js';
 import { coverageMap } from '@/lib/bank.js';
@@ -15,12 +16,24 @@ export default function SyllabusPage() {
   const [info, setInfo] = useState({ name: course.name, exam: course.exam || '', examDate: course.examDate || '', pattern: course.pattern || '' });
   const [showText, setShowText] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [fresh, setFresh] = useState(null); // ids added from an updated syllabus
   const dirty = JSON.stringify(units) !== JSON.stringify(course.units) || ['name', 'exam', 'examDate', 'pattern'].some((k) => (course[k] || '') !== info[k]);
 
   function save() {
     updateCourse(course.id, { ...info, units });
     setSaved(true);
     setTimeout(() => setSaved(false), 1500);
+  }
+
+  // Updated syllabus merged in: save at once, keep the new text under the original one.
+  function applyUpdate({ units: merged, fresh: ids, text, fileName, pattern }) {
+    const note = text.trim() ? `----- Added on ${new Date().toLocaleDateString()}${fileName ? ` from ${fileName}` : ''} -----\n${text.trim()}` : '';
+    const syllabusText = [course.syllabusText, note].filter(Boolean).join('\n\n').slice(0, 200000);
+    const next = { ...info, pattern: info.pattern || pattern || '' };
+    setUnits(merged);
+    setInfo(next);
+    setFresh(ids);
+    updateCourse(course.id, { ...next, units: merged, syllabusText });
   }
 
   return (
@@ -58,10 +71,13 @@ export default function SyllabusPage() {
           </span>
         ))}
       </div>
+      <SyllabusUpdate course={course} units={units} onApply={applyUpdate} />
+
       {dirty && <Alert tone="warn">You have unsaved changes.</Alert>}
 
       <SyllabusEditor
         units={units}
+        fresh={fresh}
         onChange={setUnits}
         coverage={coverageMap({ ...course, units }, items)}
         onStudy={(scope) =>

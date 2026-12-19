@@ -11,11 +11,13 @@
     "server/lib"
   ],
   "scripts": {
+    "predev": "node scripts/zip-extension.js",
     "dev": "concurrently -n api,web,chrome -c magenta,cyan,yellow \"node --watch server/index.js\" \"vite\" \"node scripts/open-app.js http://localhost:5173\"",
     "dev:web": "vite",
     "dev:api": "node --watch server/index.js",
     "chrome": "node scripts/start-chrome.js",
     "bridge": "node server/index.js",
+    "prebuild": "node scripts/zip-extension.js",
     "build": "vite build",
     "start": "node server/index.js",
     "preview": "npm run build && npm start",

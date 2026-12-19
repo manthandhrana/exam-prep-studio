@@ -4,13 +4,13 @@ const KEY = 'eps.settings.v2';
 
 const DEFAULTS = {
   // How prompts are run:
-  //   browser = your logged-in AI chat tabs, driven through Chrome remote debugging
+  //   browser = your logged-in AI chat tabs, driven by the AI bridge Chrome extension
   //   manual  = copy the prompt, paste the answer back (fallback when Chrome is not available)
   engine: 'browser',
   sites: ['openai'], // AI sites to ask; several = multi-AI compare & merge
   judge: '', // optional site that reviews all answers and writes the final version
   language: 'hinglish',
-  bridgeUrl: '', // '' = same server. For a hosted copy of the app: http://localhost:8787
+  bridgeUrl: '', // developers only: another server's browser bridge ('' = this site's server)
   accessCode: '',
   cloudinaryUrl: '',
   autoSync: true,

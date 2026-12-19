@@ -1,9 +1,13 @@
-// Runs a prompt in an AI chat website through the browser bridge (Chrome remote
-// debugging): opens a new chat (or your existing chat link), types the prompt,
-// waits for the answer and returns its text. No API keys involved.
+// Runs a prompt in an AI chat website in the user's own Chrome: opens a new chat (or
+// your existing chat link), types the prompt, waits for the answer and returns its text.
+// No API keys involved. Normally through the "Exam Prep Studio – AI bridge" extension,
+// straight from this page; a developer's own server bridge is the fallback.
 import { api } from '@/lib/api.js';
 import { manualText } from '@/lib/prompts.js';
 import { isTruncatedJSON } from '@/lib/json.js';
+import { siteForUrl } from '@/lib/constants.js';
+import { hasExtension, extRun, EXT_NEEDED } from '@/lib/extension.js';
+import { SITES as SITE_DRIVERS } from '@server/services/browser/sites.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -14,6 +18,57 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * @returns {Promise<{text, chatUrl, warning?}>}
  */
 export async function runOnSite(site, req, opt = {}) {
+  if (hasExtension()) return runInExtension(site, req, opt);
+  try {
+    return await runOnServer(site, req, opt);
+  } catch (e) {
+    // No extension and no server bridge (the hosted website): tell the user what to install.
+    if (/bridge is off|Cannot reach|Unknown API route|HTTP 404/i.test(e.message)) throw new Error(EXT_NEEDED);
+    throw e;
+  }
+}
+
+async function runInExtension(site, req, opt) {
+  if (req.chatUrl && !siteForUrl(req.chatUrl)) {
+    throw new Error('That chat link is not from a supported AI site (ChatGPT, Claude, Gemini, DeepSeek, Copilot, Perplexity).');
+  }
+  const provider = (req.chatUrl && siteForUrl(req.chatUrl)) || site;
+  const d = SITE_DRIVERS[provider];
+  if (!d) throw new Error(`Unknown AI site "${site}".`);
+  let chars = 0;
+  let warning;
+  const out = await extRun(
+    {
+      provider,
+      site: {
+        label: d.label,
+        newChatUrl: d.newChatUrl,
+        hosts: d.hosts,
+        input: d.input,
+        send: d.send,
+        stop: d.stop,
+        response: d.response,
+        streaming: d.streaming || null,
+        fileInput: d.fileInput,
+      },
+      prompt: req.raw ? req.prompt : manualText(req),
+      chatUrl: req.chatUrl || null,
+      attachment: req.attachment || null,
+      timeoutSec: 600,
+    },
+    {
+      signal: opt.signal,
+      onUpdate: (p) => {
+        if (typeof p.text === 'string') chars = p.text.length;
+        if (p.warning) warning = p.warning;
+        opt.onProgress?.({ step: p.step, chars });
+      },
+    }
+  );
+  return { text: out.text, chatUrl: out.chatUrl, warning };
+}
+
+async function runOnServer(site, req, opt) {
   const { job } = await api.bridgeRun({
     provider: site,
     prompt: req.raw ? req.prompt : manualText(req),

@@ -61,7 +61,7 @@ export const FORMATS = [
 ];
 export const FORMAT_BY_ID = Object.fromEntries(FORMATS.map((f) => [f.id, f]));
 
-// AI chat websites driven through Chrome remote debugging (no API keys).
+// AI chat websites driven in your own Chrome by the AI bridge extension (no API keys).
 export const SITES = [
   { id: 'openai', label: 'ChatGPT', url: 'https://chatgpt.com/', hosts: ['chatgpt.com', 'chat.openai.com'], color: '#10a37f' },
   { id: 'anthropic', label: 'Claude', url: 'https://claude.ai/new', hosts: ['claude.ai'], color: '#d97757' },

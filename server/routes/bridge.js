@@ -1,8 +1,7 @@
-// Browser bridge: drives ChatGPT / Claude / Gemini / DeepSeek / Copilot / Perplexity in the user's own
-// Chrome (no API keys needed) — through the "Exam Prep Studio – AI bridge" extension
-// (default) or Chrome remote debugging. Only works where the server runs on the same
-// machine as that Chrome (your PC), so it is switched off on Vercel / Render unless
-// BRIDGE_ENABLED=true.
+// Server-side browser bridge (developers): drives ChatGPT / Claude / Gemini / DeepSeek / Copilot /
+// Perplexity in a Chrome on the same machine as this server — through the extension
+// (long-polling) or Chrome remote debugging. Website users do not need it: the page talks to
+// the extension directly (src/lib/extension.js). Off on Vercel / Render unless BRIDGE_ENABLED=true.
 import { spawn } from 'node:child_process';
 import { Router } from 'express';
 import { asyncJson, fail, httpError, requireAccess } from '@server/lib/http.js';
@@ -54,7 +53,7 @@ router.use((req, res, next) => {
 });
 
 router.use((req, res, next) => {
-  if (!bridgeEnabled()) return fail(res, 404, 'Browser bridge is off on this server. Run the app on your PC (npm run dev) to use Browser mode.');
+  if (!bridgeEnabled()) return fail(res, 404, 'Browser bridge is off on this server: AI prompts run through the AI bridge Chrome extension (Settings → AI).');
   next();
 });
 

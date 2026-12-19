@@ -1,5 +1,5 @@
 // Study studio: choose mode + scope + content type, ask one or several AI sites
-// (Chrome remote debugging), compare & merge their answers, save to the data lake.
+// (AI bridge extension in your Chrome), compare & merge their answers, save to the data lake.
 import { useEffect, useMemo, useState } from 'react';
 import { useOutletContext, useSearchParams, Link } from 'react-router-dom';
 import { Globe, Layers, CircleCheck, Scale, ExternalLink, Printer, ListOrdered, Square } from 'lucide-react';

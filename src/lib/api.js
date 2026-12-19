@@ -15,7 +15,7 @@ async function request(url, { method = 'POST', body, extraHeaders, noCloudHeader
   try {
     res = await fetch(url, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) });
   } catch (e) {
-    throw new Error(`Cannot reach the app server at ${url.split('/api')[0] || 'this site'} (${e.message}). Is "npm run dev" running?`);
+    throw new Error(`Cannot reach the app server (${e.message}). Check your internet connection and reload the page.`);
   }
   const text = await res.text();
   let data;
@@ -28,8 +28,8 @@ async function request(url, { method = 'POST', body, extraHeaders, noCloudHeader
   return data;
 }
 
-// The browser bridge normally lives on the same server. For a hosted copy of
-// the app, point Settings → Bridge URL at the server running on your PC.
+// Server-side browser bridge (developers running the app server themselves). Users of the
+// website go through the Chrome extension instead (src/lib/extension.js).
 const bridge = (path) => `${(getSettings().bridgeUrl || '').replace(/\/+$/, '')}/api/bridge${path}`;
 
 export const api = {
@@ -41,7 +41,6 @@ export const api = {
 
   bridgeStatus: () => request(bridge('/status'), { method: 'GET', noCloudHeader: true }),
   bridgeLaunch: (sites) => request(bridge('/launch'), { body: { sites }, noCloudHeader: true }),
-  bridgeExtSetup: () => request(bridge('/ext/setup'), { body: {}, noCloudHeader: true }),
   bridgeResearch: (body) => request(bridge('/research'), { body, noCloudHeader: true }),
   bridgeRun: (body) => request(bridge('/run'), { body, noCloudHeader: true }),
   bridgeJob: (id) => request(bridge(`/job/${id}`), { method: 'GET', noCloudHeader: true }),

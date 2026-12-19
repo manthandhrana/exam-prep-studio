@@ -1,71 +1,95 @@
-// Shows whether the browser bridge can reach your AI chats.
-// Default (extension mode): your own Chrome + the "Exam Prep Studio – AI bridge" extension,
-// so you stay logged in and Chrome never asks "Allow remote debugging?".
-import { useEffect, useState, useCallback } from 'react';
-import { RefreshCw, LogIn, CircleCheck, CircleX, Info, Puzzle, Copy } from 'lucide-react';
+// Shows whether this page can reach your AI chats through the free
+// "Exam Prep Studio – AI bridge" Chrome extension, and how to add it (download → load once).
+import { useEffect, useState } from 'react';
+import { RefreshCw, LogIn, CircleCheck, Puzzle, Download, Copy, CircleAlert } from 'lucide-react';
 import { api } from '@/lib/api.js';
+import { useExtension, extOpen, isOlder, LATEST_EXT_VERSION, EXT_ZIP_URL } from '@/lib/extension.js';
 import { Spinner, copyText } from '@/components/ui/index.jsx';
 import { SITES } from '@/lib/constants.js';
 
-function ExtensionSetup({ st, onOpen, busy }) {
+function Step({ n, children }) {
   return (
-    <div className="w-full rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900">
-      <div className="flex items-center gap-1.5 font-semibold">
-        <Puzzle size={13} /> One-time setup: add the extension to your Chrome (2 minutes, never again)
+    <li className="flex gap-2">
+      <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-navy-900 text-[11px] font-bold text-white">{n}</span>
+      <div className="pt-0.5">{children}</div>
+    </li>
+  );
+}
+
+export function InstallExtension({ update }) {
+  return (
+    <div className="w-full rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-950">
+      <div className="flex items-center gap-1.5 text-[13px] font-semibold">
+        <Puzzle size={14} />
+        {update ? `Update the AI bridge extension (you have v${update}, new: v${LATEST_EXT_VERSION})` : 'Add the free AI bridge extension to Chrome — one time, 2 minutes'}
       </div>
-      <ol className="mt-1 list-decimal space-y-0.5 pl-5">
-        <li>
-          Click <b>Open extensions page</b>. It opens <code>chrome://extensions</code> in your Chrome and the extension folder.
-        </li>
-        <li>
-          Switch on <b>Developer mode</b> (top right).
-        </li>
-        <li>
-          Drag the <b>extension</b> folder onto the page, or click <b>Load unpacked</b> and choose:
-          <span className="ml-1 inline-flex items-center gap-1 rounded bg-white px-1.5 py-0.5 font-mono text-[11px]">
-            {st.extensionDir}
-            <button className="opacity-60 hover:opacity-100" title="Copy path" onClick={() => copyText(st.extensionDir)}>
-              <Copy size={11} />
-            </button>
+      <p className="mt-1 text-amber-900/90">
+        It types your prompts into ChatGPT, DeepSeek, Claude and Gemini in <b>your own Chrome</b>, where you are already logged in, and brings
+        the answers back here. No API keys, no passwords shared.
+      </p>
+      <ol className="mt-2 space-y-1.5">
+        <Step n={1}>
+          <a className="btn btn-sm btn-gold" href={EXT_ZIP_URL} download="exam-prep-extension.zip">
+            <Download size={12} /> Download extension (.zip)
+          </a>
+          <span className="ml-2">
+            Then right-click the zip → <b>Extract All</b>. Keep the <code>exam-prep-extension</code> folder (e.g. in Documents).
           </span>
-        </li>
+        </Step>
+        <Step n={2}>
+          Open
+          <button className="mx-1 inline-flex items-center gap-1 rounded bg-white px-1.5 py-0.5 font-mono" title="Copy" onClick={() => copyText('chrome://extensions')}>
+            chrome://extensions <Copy size={10} />
+          </button>
+          in a new tab (paste it in the address bar) and switch on <b>Developer mode</b> (top right).
+        </Step>
+        <Step n={3}>
+          {update ? (
+            <>
+              Replace the old folder with the new one, then click the <b>reload ↻</b> button on the extension's card.
+            </>
+          ) : (
+            <>
+              Click <b>Load unpacked</b> and choose the <code>exam-prep-extension</code> folder.
+            </>
+          )}
+        </Step>
+        <Step n={4}>
+          <button className="btn btn-sm" onClick={() => window.location.reload()}>
+            <RefreshCw size={12} /> Reload this page
+          </button>
+          <span className="ml-2">This box turns green.</span>
+        </Step>
       </ol>
-      <div className="mt-1.5 flex items-center gap-2">
-        <button className="btn btn-sm btn-gold" onClick={onOpen} disabled={busy}>
-          {busy ? <Spinner size={12} /> : <Puzzle size={12} />} Open extensions page
-        </button>
-        <span className="opacity-80">This panel turns green by itself once the extension is added.</span>
-      </div>
+      <p className="mt-2 text-amber-900/80">Works in Chrome, Edge and Brave on a computer. Log in once to the AI sites you want to use in the same browser.</p>
     </div>
   );
 }
 
 export default function BridgePanel() {
-  const [st, setSt] = useState(null);
-  const [err, setErr] = useState('');
+  const version = useExtension();
+  const [server, setServer] = useState(null); // a developer's own server bridge, if any
   const [busy, setBusy] = useState(false);
-
-  const refresh = useCallback(async () => {
-    try {
-      setSt(await api.bridgeStatus());
-      setErr('');
-    } catch (e) {
-      setSt(null);
-      setErr(e.message);
-    }
-  }, []);
+  const [err, setErr] = useState('');
 
   useEffect(() => {
-    refresh();
-    const t = setInterval(refresh, 5000);
-    return () => clearInterval(t);
-  }, [refresh]);
+    if (version) return;
+    let alive = true;
+    api
+      .bridgeStatus()
+      .then((s) => alive && setServer(s.connected && s.kind !== 'extension' ? s : null))
+      .catch(() => alive && setServer(null));
+    return () => {
+      alive = false;
+    };
+  }, [version]);
 
-  async function doAction(fn) {
+  async function openSites() {
     setBusy(true);
+    setErr('');
     try {
-      await fn();
-      await refresh();
+      if (version) await extOpen(SITES.map((s) => s.url));
+      else await api.bridgeLaunch(SITES.map((s) => s.id));
     } catch (e) {
       setErr(e.message);
     } finally {
@@ -73,66 +97,30 @@ export default function BridgePanel() {
     }
   }
 
-  if (err && !st) {
-    return (
-      <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
-        <CircleX size={14} className="mt-0.5 shrink-0" />
-        <div>
-          <b>Browser bridge not reachable.</b> {err}
-          <div className="mt-0.5 text-red-700">Start the app on your PC with <code>npm run dev</code>. For a hosted copy, set Settings → Bridge URL to your PC.</div>
-        </div>
-      </div>
-    );
-  }
-  if (!st) return null;
-
-  const isExt = st.kind === 'extension';
-  const loginButton = (
-    <button
-      className="btn btn-sm"
-      disabled={busy || !st.chromeFound}
-      onClick={() => doAction(() => api.bridgeLaunch(SITES.map((s) => s.id)))}
-      title="Opens every AI site in a tab so you can check you are logged in"
-    >
+  const openButton = (
+    <button className="btn btn-sm" disabled={busy} onClick={openSites} title="Opens every AI site in a tab so you can check you are logged in">
       {busy ? <Spinner size={12} /> : <LogIn size={12} />} Open AI sites
     </button>
   );
 
+  if (!version && !server) return <InstallExtension />;
+
+  const old = version && isOlder(version, LATEST_EXT_VERSION);
   return (
-    <div
-      className={`flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border px-3 py-2 text-xs ${
-        st.connected ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-slate-200 bg-slate-50 text-slate-700'
-      }`}
-    >
-      {st.connected ? (
-        <>
-          <span className="flex items-center gap-1 font-semibold">
-            <CircleCheck size={13} /> Connected to {st.label || 'Chrome'}
-          </span>
-          <span className="opacity-80">
-            {isExt
-              ? 'Prompts open in a separate window of your Chrome, where you are already logged in. No "Allow" popup.'
-              : st.kind === 'app'
-                ? 'First time: log in to each AI site in that window. The logins are remembered.'
-                : st.tabs?.length
-                  ? `Open: ${[...new Set(st.tabs.map((t) => st.sites[t.site]?.label))].join(', ')}`
-                  : 'AI tabs open automatically when you generate.'}
-          </span>
-        </>
-      ) : isExt ? (
-        <ExtensionSetup st={st} busy={busy} onOpen={() => doAction(() => api.bridgeExtSetup())} />
-      ) : (
-        <span className="flex items-center gap-1">
-          <Info size={13} /> Chrome starts automatically when you generate.
-          {!st.chromeFound && <b className="text-red-700"> Chrome not found — set CHROME_PATH in .env.</b>}
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
+        <span className="flex items-center gap-1 font-semibold">
+          <CircleCheck size={13} /> {version ? `AI bridge extension v${version} connected` : `Connected to ${server.label || 'Chrome'}`}
         </span>
+        <span className="opacity-80">Prompts open in a separate window of your Chrome, where you are already logged in.</span>
+        <span className="ml-auto">{openButton}</span>
+      </div>
+      {err && (
+        <div className="flex items-center gap-1.5 text-xs text-red-700">
+          <CircleAlert size={13} /> {err}
+        </div>
       )}
-      <span className="ml-auto flex items-center gap-1">
-        {loginButton}
-        <button className="btn btn-ghost btn-sm" onClick={refresh} title="Refresh">
-          <RefreshCw size={12} />
-        </button>
-      </span>
+      {old && <InstallExtension update={version} />}
     </div>
   );
 }

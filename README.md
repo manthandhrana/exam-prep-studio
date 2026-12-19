@@ -20,6 +20,10 @@ the AI as source material, so notes and questions come from real papers.
 Study modes: **topic from scratch**, **chapter-wise**, **chapter revision**, **multi-chapter revision**.
 Languages: **Pure English**, **शुद्ध हिंदी**, **Hinglish**.
 
+**Syllabus changed?** Syllabus page → *Add from updated syllabus*: upload the new PDF again (or paste the
+text). Only the units, chapters and topics that are not in the course yet are added, in the official order
+and marked NEW. Nothing is removed or renamed, so your notes, MCQs and progress stay linked.
+
 ## No API keys — it uses your own AI chat accounts
 
 The app drives **ChatGPT, Claude, Gemini, DeepSeek, Copilot and Perplexity** in **your own Chrome**: it
@@ -33,7 +37,22 @@ inside a code block.
 > not allow automated use, and their page layout can change — if a site stops working, update its
 > selectors in `server/services/browser/sites.js`. **Manual copy-paste mode** is always available as a fallback.
 
-## Run it on your PC
+## Use it (website)
+
+1. Open the website, e.g. **https://exam-prepa-studio.vercel.app**.
+2. **One time:** Settings → AI bridge → **Download extension (.zip)** → unzip → `chrome://extensions` →
+   **Developer mode** on → **Load unpacked** → choose the `exam-prep-extension` folder → reload the website.
+3. Log in to ChatGPT / DeepSeek / Claude / Gemini in the same Chrome (once). Then generate.
+
+The extension runs the prompts in **your own Chrome**, where you are already logged in: it opens the AI
+chats in a separate window, types, waits and sends the answers back to the website. No API keys, no
+remote debugging, so Chrome **never shows "Allow remote debugging?"**. It only talks to the Exam Prep
+Studio website (its address is built into the download) and may only open the AI chat sites; it needs
+access to all sites to read the pages found by web research. Works in Chrome, Edge and Brave.
+
+Deploying your own copy: see **[DEPLOY.md](DEPLOY.md)**.
+
+## Develop
 
 ```bash
 npm install
@@ -41,27 +60,21 @@ cp .env.example .env        # Windows: copy .env.example .env
 npm run dev
 ```
 
-`npm run dev` starts the API (port 8787) and the UI (port 5173) and opens the app in your Chrome.
+`npm run dev` builds the extension zip, starts the API and the UI with hot reload, and opens the app in
+your Chrome. For development load the project's own `extension` folder (Load unpacked) — it also works
+on the development server. After changing extension code, click ↻ on its card in `chrome://extensions`
+and bump `version` in `extension/manifest.json` (the website then asks users to update).
 
-**One-time setup: the Chrome extension** (default `CHROME_MODE=extension`)
-
-1. Open `chrome://extensions` in your normal Chrome (the Study studio has an "Open extensions page" button).
-2. Switch on **Developer mode** (top right).
-3. Click **Load unpacked** and choose the `extension` folder of this project (or drag the folder onto the page).
-
-That's all. The extension works in the Chrome where you are already logged in to ChatGPT, DeepSeek and
-the rest. It opens the AI chats in a separate window of that same Chrome. It uses no remote debugging,
-so Chrome **never shows "Allow remote debugging?"**. It talks only to the app server on this PC
-(`http://localhost:8787`, changeable in its popup). It needs access to all sites so it can read the pages
-found by web research.
+The server can also drive Chrome itself (`CHROME_MODE` in `.env`, developers only):
 
 | `CHROME_MODE` | Which Chrome | Popup |
 |---|---|---|
-| `extension` (default) | your normal Chrome + the extension; already logged in | never |
+| `extension` (default) | your normal Chrome + the extension (server link in its popup → Developer) | never |
 | `app` | separate profile `~/.exam-prep-chrome` started with `--remote-debugging-port=9333`; log in there once | never |
 | `your` | your normal Chrome over chrome://inspect remote debugging | once per connection |
 | `auto` | `your` if its remote debugging is on, else `app` | depends |
-Other scripts: `npm run app` (production build served on 8787 + Chrome), `npm run build`, `npm start`.
+
+Other scripts: `npm run app` (production build + Chrome), `npm run build`, `npm start`.
 
 ## Storage (choose in `.env`)
 
@@ -103,7 +116,10 @@ server/
     browser/jobs.js                  type prompt → wait → read answer
   lib/http.js
 scripts/open-app.js, start-chrome.js
-extension/                          Chrome extension (Load unpacked once)
+scripts/zip-extension.js     packs extension/ into public/exam-prep-extension.zip (the download)
+extension/                   Chrome extension: background.js (runs prompts), bridge-content.js
+                             (website ↔ extension relay), popup
+src/lib/extension.js         the website's side of that link
 src/
   app/App.jsx                routes (lazy-loaded pages)
   pages/                     Courses, NewCourse, Settings, course/* (Today, Syllabus, Studio, Library, …)
@@ -116,25 +132,6 @@ Imports use aliases — `@/…` for `src/` (Vite) and `@server/…` for `server/
 
 ## Host it
 
-The website + storage can be hosted anywhere. The **browser bridge must run on your PC**, because it
-controls your Chrome where you are logged in to the AI sites. The hosted site talks to it:
-
-1. On your PC: in `.env` set `BRIDGE_ALLOW_ORIGINS=https://your-app.vercel.app`, then `npm run bridge`
-   (Chrome opens automatically when a prompt runs).
-2. In the hosted app: Settings → **Bridge URL** = `http://localhost:8787`.
-
-### Vercel
-1. Push the project to GitHub (`.env` and `data/` are git-ignored).
-2. vercel.com → Add New → Project → import the repo. Framework: Vite (auto). `vercel.json` already routes `/api/*` to the Express function.
-3. Environment variables: `STORAGE=cloudinary`, `CLOUDINARY_URL=…`, optionally `APP_ACCESS_CODE=…`.
-   (Vercel has no permanent disk, so use Cloudinary there.)
-4. Deploy.
-
-### Render
-1. Push to GitHub.
-2. render.com → New → Blueprint → pick the repo (`render.yaml` is included) — or New → Web Service with
-   build `npm install --include=dev && npm run build`, start `npm start`.
-3. Set `CLOUDINARY_URL` (and `APP_ACCESS_CODE`) in the dashboard. For `STORAGE=local` on Render you need a
-   paid plan with a persistent disk (`LOCAL_DATA_DIR=/var/data`).
-
-Set `APP_ACCESS_CODE` on any public deployment so strangers cannot use your storage.
+Vercel (recommended) or Render, step by step: **[DEPLOY.md](DEPLOY.md)**. Nothing has to run on the
+users' computers except the extension. Set `APP_ACCESS_CODE` on any public deployment so strangers
+cannot use your storage.

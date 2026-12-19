@@ -1,22 +1,145 @@
 // Exam Prep Studio – AI bridge (Chrome extension, service worker).
 //
-// Talks to the app server on this PC (default http://localhost:8787) by long-polling
-// /api/bridge/ext/poll. For each job it opens the AI chat site in THIS Chrome (your own
-// profile, so you are already logged in), types the prompt, sends it, watches the answer
-// and reports it back. No remote debugging is used, so Chrome never shows the
-// "Allow remote debugging?" prompt.
+// The Exam Prep Studio website talks to this extension directly: bridge-content.js runs on
+// the website and relays its requests here over a runtime port. For each job the extension
+// opens the AI chat site in THIS Chrome (your own profile, so you are already logged in),
+// types the prompt, sends it, watches the answer and streams it back to the website.
+// No remote debugging, no API keys, nothing else to install.
+//
+// Optional, for developers: an Exam Prep Studio server can also hand out jobs by
+// long-polling /api/bridge/ext/poll. Set its address under "Developer" in the popup.
 const VERSION = chrome.runtime.getManifest().version;
-const DEFAULT_SERVER = 'http://localhost:8787';
 const LOGIN_URL = /(sign[_-]?in|log[_-]?in|signup|sign[_-]?up|\/auth|accounts\.google)/i;
+// The only sites a job may open and type into. A new AI site needs an extension update.
+const AI_HOSTS = ['chatgpt.com', 'chat.openai.com', 'claude.ai', 'gemini.google.com', 'chat.deepseek.com', 'copilot.microsoft.com', 'perplexity.ai'];
+const CUSTOM_SCRIPT_ID = 'exam-prep-custom-sites';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const running = new Map(); // jobId -> { cancelled }
-const seen = new Set(); // job ids already handled (the server may resend)
+const seen = new Set(); // job ids already handled (a server may resend)
+const queues = {}; // one job at a time per AI site
 let loopRunning = false;
 
+const hostOf = (u) => {
+  try {
+    return new URL(u).hostname;
+  } catch {
+    return '';
+  }
+};
+const isAiUrl = (u) => /^https:\/\//.test(u || '') && AI_HOSTS.some((h) => hostOf(u) === h || hostOf(u).endsWith('.' + h));
+
+const waiting = {}; // key -> jobs queued or running
+function enqueue(key, fn) {
+  waiting[key] = (waiting[key] || 0) + 1;
+  const p = (queues[key] || Promise.resolve()).then(fn).finally(() => waiting[key]--);
+  queues[key] = p.catch(() => {});
+  return p;
+}
+
+async function setStatus(error = '') {
+  await chrome.storage.session.set({ status: { error, at: Date.now(), busy: running.size } }).catch(() => {});
+  await chrome.action.setBadgeText({ text: error ? '!' : running.size ? String(running.size) : '' }).catch(() => {});
+  await chrome.action.setBadgeBackgroundColor({ color: error ? '#dc2626' : '#1d4ed8' }).catch(() => {});
+}
+
+// ---------------------------------------------------------------- the website (direct link)
+const post = (port, msg) => {
+  try {
+    port.postMessage(msg);
+  } catch {
+    /* the page was closed */
+  }
+};
+
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== 'exam-prep-page') return;
+  const mine = new Set(); // jobs started by this page: stopped when the page goes away
+  port.onDisconnect.addListener(() => {
+    for (const id of mine) {
+      const st = running.get(id);
+      if (st) st.cancelled = true;
+    }
+  });
+  port.onMessage.addListener((msg) => {
+    handlePage(port, mine, msg || {}).catch((e) => post(port, { id: msg?.id, kind: 'error', error: String(e?.message || e) }));
+  });
+});
+
+// A report() for jobs from the website: progress → 'update', end → 'done' / 'error'.
+function pageReporter(port, id) {
+  return async (patch) => {
+    if (patch.state === 'done') {
+      const { state, ...result } = patch;
+      post(port, { id, kind: 'done', result });
+    } else if (patch.state === 'error') post(port, { id, kind: 'error', error: patch.error, chatUrl: patch.chatUrl || null });
+    else post(port, { id, kind: 'update', patch });
+  };
+}
+
+async function handlePage(port, mine, { id, type, payload }) {
+  if (type === 'hello') return post(port, { id, kind: 'done', result: { version: VERSION, busy: running.size } });
+  if (type === 'cancel') {
+    const st = running.get(payload?.id);
+    if (st) st.cancelled = true;
+    return;
+  }
+  if (type === 'open') {
+    const urls = (payload?.urls || []).filter((u) => /^https:\/\//.test(u)).slice(0, 10);
+    await openUrls(urls);
+    return post(port, { id, kind: 'done', result: { ok: true } });
+  }
+  if (type === 'fetch-pdf') return post(port, { id, kind: 'done', result: await fetchPdf(payload?.url) });
+
+  const report = pageReporter(port, id);
+  const st = { cancelled: false };
+  if (type === 'run') {
+    running.set(id, st);
+    mine.add(id);
+    setStatus();
+    const job = { ...payload, id };
+    if (waiting[job.provider]) report({ step: 'Waiting for the previous job on this site…' });
+    return enqueue(job.provider || 'any', () => runJob(job, report, st)).finally(() => mine.delete(id));
+  }
+  if (type === 'research') {
+    running.set(id, st);
+    mine.add(id);
+    setStatus();
+    return enqueue('research', () => runResearch({ ...payload, id }, report, st)).finally(() => mine.delete(id));
+  }
+  if (type === 'inspect') return post(port, { id, kind: 'done', result: await inspectTab(payload || {}) });
+  post(port, { id, kind: 'error', error: `Unknown request "${type}". Update the Exam Prep extension.` });
+}
+
+// PDFs found by research: fetched here (no cookies sent), read as text by the website.
+async function fetchPdf(url) {
+  if (!/^https?:\/\//i.test(url || '') || /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[)/.test(hostOf(url))) throw new Error('Not a public web address.');
+  const res = await fetch(url, { credentials: 'omit', redirect: 'follow' });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const buf = new Uint8Array(await res.arrayBuffer());
+  if (buf.length > 20 * 1024 * 1024) throw new Error('PDF is larger than 20 MB.');
+  if (String.fromCharCode(...buf.slice(0, 5)) !== '%PDF-') throw new Error('Not a PDF file.');
+  let bin = '';
+  for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+  return { base64: btoa(bin), size: buf.length };
+}
+
+// ---------------------------------------------------------------- the website's address
+// Exam Prep Studio sites besides the built-in ones (added in the popup).
+async function syncCustomSites() {
+  const { customSites = [] } = await chrome.storage.local.get('customSites');
+  const old = await chrome.scripting.getRegisteredContentScripts({ ids: [CUSTOM_SCRIPT_ID] }).catch(() => []);
+  if (old.length) await chrome.scripting.unregisterContentScripts({ ids: [CUSTOM_SCRIPT_ID] });
+  if (!customSites.length) return;
+  await chrome.scripting.registerContentScripts([
+    { id: CUSTOM_SCRIPT_ID, matches: customSites.map((o) => `${o}/*`), js: ['bridge-content.js'], runAt: 'document_start', persistAcrossSessions: true },
+  ]);
+}
+
+// ---------------------------------------------------------------- optional server link (developers)
 async function serverBase() {
   const { server } = await chrome.storage.local.get('server');
-  return (server || DEFAULT_SERVER).replace(/\/+$/, '');
+  return (server || '').replace(/\/+$/, '');
 }
 
 async function api(path, body) {
@@ -29,45 +152,69 @@ async function api(path, body) {
   return res.json();
 }
 
-async function setStatus(connected, error = '') {
-  await chrome.storage.session.set({ status: { connected, error, at: Date.now(), busy: running.size } }).catch(() => {});
-  await chrome.action.setBadgeText({ text: connected ? (running.size ? String(running.size) : '') : '!' }).catch(() => {});
-  await chrome.action.setBadgeBackgroundColor({ color: connected ? '#1d4ed8' : '#dc2626' }).catch(() => {});
+function serverReporter(id, st) {
+  return async (patch) => {
+    try {
+      const r = await api('/update', { id, ...patch });
+      if (r?.cancelled) st.cancelled = true;
+    } catch {
+      /* server restarting — the next report will get through */
+    }
+  };
 }
 
-// ---------------------------------------------------------------- main loop
+function serverJob(job, kind) {
+  if (!job?.id || seen.has(job.id)) return;
+  seen.add(job.id);
+  if (seen.size > 500) seen.delete(seen.values().next().value);
+  const st = { cancelled: false };
+  running.set(job.id, st);
+  const report = serverReporter(job.id, st);
+  if (kind === 'research') enqueue('research', () => runResearch(job, report, st));
+  else enqueue(job.provider || 'any', () => runJob(job, report, st));
+}
+
 async function loop() {
-  if (loopRunning) return;
+  if (loopRunning || !(await serverBase())) return;
   loopRunning = true;
   try {
-    for (;;) {
+    while (await serverBase()) {
       await chrome.runtime.getPlatformInfo(); // any extension API call keeps the service worker alive
       let cmd;
       try {
         cmd = await api(`/poll?v=${VERSION}&busy=${running.size}`);
-        await setStatus(true);
+        await setStatus();
       } catch (e) {
-        await setStatus(false, `Cannot reach Exam Prep Studio at ${await serverBase()} (${e.message}). Is "npm run dev" running?`);
+        await setStatus(`Cannot reach the app server at ${await serverBase()} (${e.message}).`);
         await sleep(3000);
         continue;
       }
       if (!cmd?.type) continue;
-      if (cmd.type === 'job') runJob(cmd.job);
-      else if (cmd.type === 'research') runResearch(cmd.job);
-      else if (cmd.type === 'inspect') inspect(cmd).catch(() => {});
+      if (cmd.type === 'job') serverJob(cmd.job, 'job');
+      else if (cmd.type === 'research') serverJob(cmd.job, 'research');
+      else if (cmd.type === 'inspect') inspectTab(cmd).then((result) => api('/reply', { reqId: cmd.reqId, result })).catch(() => {});
       else if (cmd.type === 'open') openUrls(cmd.urls || []).catch(() => {});
     }
   } finally {
     loopRunning = false;
+    setStatus();
   }
 }
 
+// ---------------------------------------------------------------- start-up
+chrome.runtime.onInstalled.addListener(() => {
+  syncCustomSites().catch(() => {});
+  loop();
+});
 chrome.runtime.onStartup.addListener(loop);
-chrome.runtime.onInstalled.addListener(loop);
 chrome.alarms.create('exam-prep-keepalive', { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener(loop);
-chrome.runtime.onMessage.addListener((msg) => {
+chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg === 'wake') loop();
+  if (msg === 'sites') {
+    syncCustomSites().then(() => reply({ ok: true }), (e) => reply({ ok: false, error: e.message }));
+    return true;
+  }
 });
 loop();
 
@@ -361,29 +508,17 @@ async function typeInto(tabId, site, text) {
   }
 }
 
-async function runJob(job) {
-  if (!job?.id || seen.has(job.id)) return;
-  seen.add(job.id);
-  if (seen.size > 500) seen.delete(seen.values().next().value);
-  const st = { cancelled: false };
-  running.set(job.id, st);
-  setStatus(true);
-  const site = job.site;
+async function runJob(job, report, st) {
+  const site = job.site || {};
   let tabId = null;
-
-  const report = async (patch) => {
-    try {
-      const r = await api('/update', { id: job.id, ...patch });
-      if (r?.cancelled) st.cancelled = true;
-    } catch {
-      /* server restarting — the next report will get through */
-    }
-  };
   const check = () => {
     if (st.cancelled) throw new Error('Cancelled.');
   };
 
   try {
+    check();
+    setStatus();
+    if (!isAiUrl(job.chatUrl || site.newChatUrl)) throw new Error('That is not a supported AI chat site (ChatGPT, Claude, Gemini, DeepSeek, Copilot, Perplexity).');
     await report({ step: `Opening ${job.chatUrl ? 'your chat' : 'a new chat'} on ${site.label}…` });
     check();
     tabId = await openTab(job);
@@ -472,7 +607,7 @@ async function runJob(job) {
     await report({ state: 'error', error: String(e.message || e).split('\n')[0], chatUrl: tab?.url || null });
   } finally {
     running.delete(job.id);
-    setStatus(true);
+    setStatus();
   }
 }
 
@@ -516,25 +651,17 @@ async function runIn(tabId, func) {
   return r?.result;
 }
 
-async function runResearch(job) {
-  if (!job?.id || seen.has(job.id)) return;
-  seen.add(job.id);
-  const st = { cancelled: false };
-  running.set(job.id, st);
-  setStatus(true);
-  const report = async (patch) => {
-    try {
-      const r = await api('/update', { id: job.id, ...patch });
-      if (r?.cancelled) st.cancelled = true;
-    } catch {
-      /* ignore */
-    }
-  };
+async function runResearch(job, report, st) {
   const check = () => {
     if (st.cancelled) throw new Error('Cancelled.');
   };
   let tabId = null;
   try {
+    setStatus();
+    const queries = (job.queries || []).map(String).filter(Boolean).slice(0, 12);
+    const perQuery = Math.min(Math.max(Number(job.perQuery) || 3, 1), 6);
+    const maxPages = Math.min(Math.max(Number(job.maxPages) || 8, 1), 20);
+    job = { ...job, queries, perQuery, maxPages };
     const results = [];
     const chosen = new Set();
     for (const [qi, q] of job.queries.entries()) {
@@ -591,13 +718,14 @@ async function runResearch(job) {
     await report({ state: 'error', error: String(e.message || e) });
   } finally {
     running.delete(job.id);
-    setStatus(true);
+    setStatus();
   }
 }
 
 // ---------------------------------------------------------------- inspect (fixing selectors)
-async function inspect(cmd) {
-  const { site, provider, find, reqId } = cmd;
+async function inspectTab(cmd) {
+  const { site, provider, find } = cmd;
+  if (!site?.hosts?.every((h) => AI_HOSTS.some((a) => h === a || h.endsWith('.' + a)))) return { open: false, error: 'Not an AI chat site.' };
   let tabId = null;
   const { siteTabs = {} } = await chrome.storage.session.get('siteTabs');
   if (siteTabs[provider] && (await chrome.tabs.get(siteTabs[provider]).catch(() => null))) tabId = siteTabs[provider];
@@ -612,11 +740,9 @@ async function inspect(cmd) {
     });
     tabId = tab?.id ?? null;
   }
-  let result;
   try {
-    result = tabId ? await act(tabId, 'inspect', site, find || '') : { open: false };
+    return tabId ? await act(tabId, 'inspect', site, find || '') : { open: false };
   } catch (e) {
-    result = { open: true, error: e.message };
+    return { open: true, error: e.message };
   }
-  await api('/reply', { reqId, result });
 }

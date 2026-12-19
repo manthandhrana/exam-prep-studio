@@ -1,5 +1,5 @@
 // Which AI chat sites to ask (one or several), language, and new chat vs. an
-// existing chat link. Everything runs through Chrome remote debugging.
+// existing chat link. Everything runs in your own Chrome through the AI bridge extension.
 import { Globe, ClipboardCopy, Link2 } from 'lucide-react';
 import { Segmented } from '@/components/ui/index.jsx';
 import BridgePanel from '@/components/ai/BridgePanel.jsx';
@@ -7,7 +7,7 @@ import { useSettings, setSettings } from '@/lib/settings.js';
 import { SITES, LANGUAGES, siteForUrl, SITE_BY_ID } from '@/lib/constants.js';
 
 const ENGINES = [
-  { id: 'browser', label: 'Auto (browser)', hint: 'Opens the AI sites in Chrome (remote debugging), types the prompt and reads the answer.' },
+  { id: 'browser', label: 'Auto (browser)', hint: 'Opens the AI sites in your Chrome (AI bridge extension), types the prompt and reads the answer.' },
   { id: 'manual', label: 'Manual copy-paste', hint: 'Copy the prompt yourself, paste the answer back.' },
 ];
 

@@ -14,7 +14,8 @@ export async function pdfText(url, { maxPages = 40, timeoutMs = 25_000 } = {}) {
   if (buf.length > 20 * 1024 * 1024) throw new Error('PDF too large.');
   if (String.fromCharCode(...buf.slice(0, 5)) !== '%PDF-') throw new Error('Not a PDF.');
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
-  const doc = await pdfjs.getDocument({ data: buf, useSystemFonts: true, disableFontFace: true, isEvalSupported: false }).promise;
+  const task = pdfjs.getDocument({ data: buf, useSystemFonts: true, disableFontFace: true, isEvalSupported: false });
+  const doc = await task.promise;
   let text = '';
   for (let p = 1; p <= Math.min(doc.numPages, maxPages); p++) {
     const page = await doc.getPage(p);
@@ -29,7 +30,7 @@ export async function pdfText(url, { maxPages = 40, timeoutMs = 25_000 } = {}) {
     }
     text += line + '\n\n';
   }
-  await doc.destroy();
+  await task.destroy();
   return text.replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
 }
 

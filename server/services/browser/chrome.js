@@ -20,7 +20,6 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { chromium } from 'playwright-core';
 
 export const DEBUG_PORT = Number(process.env.CHROME_DEBUG_PORT) || 9333;
 const APP_CDP = `http://127.0.0.1:${DEBUG_PORT}`;
@@ -212,6 +211,8 @@ export async function getBrowser() {
     if (!found) throw Object.assign(new Error('Could not start Chrome with remote debugging.'), { status: 502 });
   }
   // With your everyday Chrome, Chrome shows "Allow remote debugging?" — wait up to 60 s for the click.
+  // playwright-core is loaded only here, so hosted copies (Vercel) never load it.
+  const { chromium } = await import('playwright-core');
   browserPromise = chromium.connectOverCDP(found.endpoint, { timeout: 60_000 });
   try {
     const b = await browserPromise;

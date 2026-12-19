@@ -363,12 +363,17 @@ export function buildPrompt(opts) {
   return { system: systemPrompt(course), prompt: lines.join('\n\n'), maxTokens };
 }
 
-export function buildSyllabusPrompt({ name, exam, syllabusText, hasAttachment }) {
+/** existing = the course's current structure as text (outlineText): new syllabus is merged into it. */
+export function buildSyllabusPrompt({ name, exam, syllabusText, hasAttachment, existing }) {
   const prompt = [
     `COURSE: ${name}${exam ? ` (exam: ${exam})` : ''}`,
     hasAttachment
       ? 'The official syllabus is attached as a PDF. Read all of it (it may be in Gujarati, Hindi or English).'
       : `OFFICIAL SYLLABUS TEXT:\n"""\n${(syllabusText || '').slice(0, 60000)}\n"""`,
+    existing &&
+      `THIS COURSE ALREADY HAS THIS STRUCTURE (it will be merged with your answer):\n"""\n${existing}\n"""\n` +
+        'Wherever the syllabus covers the same unit, chapter or topic, use EXACTLY the same name as above (copy it), so it can be matched. ' +
+        'Give the COMPLETE structure of the syllabus (items that already exist AND new ones), in the official order. Do not drop anything that is in the syllabus.',
     'TASK: Convert the syllabus into a clean study structure: units → chapters → topics.',
     '- units = papers / parts / subjects (e.g. "Electronics", "Computer Networks", "General Knowledge"). If the syllabus has only one subject, still use 1+ units.',
     '- chapters = chapter-level headings under each unit (aim for 3–15 per unit). Split very long units sensibly.',
@@ -376,7 +381,9 @@ export function buildSyllabusPrompt({ name, exam, syllabusText, hasAttachment })
     '- Write names in English (translate from Gujarati/Hindi if needed; keep standard abbreviations).',
     '- "pattern": one line about exam pattern / marks / negative marking if the syllabus mentions it, else "".',
     'OUTPUT: Reply with ONLY one JSON object:\n{"exam": string, "pattern": string, "units": [{"name": string, "chapters": [{"name": string, "topics": [string]}]}]}',
-  ].join('\n\n');
+  ]
+    .filter(Boolean)
+    .join('\n\n');
   return {
     system:
       'You are an expert at reading Indian competitive-exam syllabi and turning them into structured study plans. You always reply with a single valid JSON object and nothing else.',

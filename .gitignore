@@ -7,3 +7,4 @@ data/
 .vercel
 __pycache__/
 tools/extractor/out/
+public/exam-prep-extension.zip

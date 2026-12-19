@@ -1,11 +1,18 @@
-// Extract text from a syllabus PDF in the browser (pdf.js, lazy-loaded).
+// Extract text from a PDF in the browser (pdf.js, lazy-loaded): syllabus uploads and
+// PDFs found by web research.
 export async function extractPdfText(file, onProgress) {
+  return extractPdfBytes(new Uint8Array(await file.arrayBuffer()), onProgress);
+}
+
+export async function extractPdfBytes(bytes, onProgress, maxPages = Infinity) {
   const pdfjs = await import('pdfjs-dist');
   const { default: workerSrc } = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
   pdfjs.GlobalWorkerOptions.workerSrc = workerSrc;
-  const doc = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+  const task = pdfjs.getDocument({ data: bytes });
+  const doc = await task.promise;
   const pages = [];
-  for (let i = 1; i <= doc.numPages; i++) {
+  const last = Math.min(doc.numPages, maxPages);
+  for (let i = 1; i <= last; i++) {
     const page = await doc.getPage(i);
     const content = await page.getTextContent();
     let line = '';
@@ -19,9 +26,11 @@ export async function extractPdfText(file, onProgress) {
     }
     if (line) out.push(line);
     pages.push(out.join('\n'));
-    onProgress?.(i, doc.numPages);
+    onProgress?.(i, last);
   }
-  return { text: pages.join('\n\n').trim(), pages: doc.numPages };
+  const numPages = doc.numPages;
+  await task.destroy().catch(() => {});
+  return { text: pages.join('\n\n').trim(), pages: numPages };
 }
 
 export function fileToBase64(file) {

@@ -25,7 +25,7 @@ export default function SettingsPage() {
             value={s.engine}
             onChange={(engine) => setSettings({ engine })}
             options={[
-              { id: 'browser', label: 'Automatic — Chrome remote debugging' },
+              { id: 'browser', label: 'Automatic — your Chrome (AI bridge extension)' },
               { id: 'manual', label: 'Manual copy-paste' },
             ]}
           />
@@ -46,13 +46,9 @@ export default function SettingsPage() {
         <Field label="Default language">
           <Segmented value={s.language} onChange={(language) => setSettings({ language })} options={LANGUAGES.map((l) => ({ id: l.id, label: l.label }))} />
         </Field>
-        <BridgePanel />
-        <Field
-          label="Bridge URL (only for a hosted copy of the app)"
-          hint="Leave empty when running on your PC. On Vercel/Render, run `npm run bridge` on your PC, set BRIDGE_ALLOW_ORIGINS there to your site URL, and enter http://localhost:8787 here."
-        >
-          <input className="input" placeholder="http://localhost:8787" value={s.bridgeUrl} onChange={(e) => setSettings({ bridgeUrl: e.target.value.trim() })} />
-        </Field>
+        <div id="ai-bridge">
+          <BridgePanel />
+        </div>
       </section>
 
       <section className="card space-y-4 p-5">
@@ -65,7 +61,7 @@ export default function SettingsPage() {
         {server?.ok ? (
           <Alert tone="ok">
             <span className="flex items-center gap-1.5">
-              <CircleCheck size={14} /> Server online · storage from .env: <b>{server.storage.mode}</b>
+              <CircleCheck size={14} /> Server online · storage: <b>{server.storage.mode}</b>
               {server.storage.dir && <code className="ml-1">{server.storage.dir}</code>}
               {server.storage.cloudName && <span> · cloud {server.storage.cloudName}</span>}
             </span>
@@ -79,7 +75,7 @@ export default function SettingsPage() {
           </Alert>
         )}
         <Toggle checked={s.autoSync} onChange={(autoSync) => setSettings({ autoSync })} label="Auto-save every item to server storage" hint="The browser always keeps its own copy too." />
-        <Field label="Cloudinary URL override (optional)" hint="Normally set CLOUDINARY_URL + STORAGE=cloudinary in .env. Paste here only to use a different account from this browser. Stored in this browser.">
+        <Field label="Cloudinary URL override (optional)" hint="Normally the server's CLOUDINARY_URL + STORAGE=cloudinary settings are used. Paste here only to use a different account from this browser. Stored in this browser.">
           <input className="input font-mono text-xs" placeholder="cloudinary://API_KEY:API_SECRET@CLOUD_NAME" value={s.cloudinaryUrl} onChange={(e) => setSettings({ cloudinaryUrl: e.target.value.trim() })} />
         </Field>
         {server?.accessCodeRequired && (
