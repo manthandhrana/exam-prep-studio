@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Exam Prep Studio – AI bridge",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "description": "Lets the Exam Prep Studio website type prompts into ChatGPT, DeepSeek, Claude, Gemini, Copilot and Perplexity in this Chrome, where you are already logged in, and read the answers. No API keys.",
   "minimum_chrome_version": "116",
   "background": { "service_worker": "background.js" },

@@ -401,7 +401,9 @@ function pageAct(action, site, payload) {
       let box = el;
       for (let i = 0; i < 5 && box.parentElement; i++) {
         box = box.parentElement;
-        const cands = [...box.querySelectorAll('button, [role="button"]')].filter((b) => isVisible(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true');
+        const cands = [...box.querySelectorAll('button, [role="button"]')].filter(
+          (b) => isVisible(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && !/stop|cancel|pause|interrupt/i.test(`${b.getAttribute('aria-label') || ''} ${b.title || ''} ${b.textContent || ''}`)
+        );
         if (cands.length) {
           cands[cands.length - 1].click();
           return { via: 'nearby' };
@@ -565,6 +567,61 @@ function loginError(site) {
 }
 
 // ---------------------------------------------------------------- one job
+// True when the text starts a JSON object / array that is not closed yet (strings respected):
+// the AI is still writing it, or the site cut it off.
+function openJSON(text) {
+  const t = String(text || '');
+  const start = t.search(/[{[]/);
+  if (start < 0) return false;
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  for (let i = start; i < t.length; i++) {
+    const c = t[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (c === '\\') esc = true;
+      else if (c === '"') inStr = false;
+    } else if (c === '"') inStr = true;
+    else if (c === '{' || c === '[') depth++;
+    else if (c === '}' || c === ']') {
+      if (--depth === 0) return false;
+    }
+  }
+  return true;
+}
+
+// Before typing into a chat that is used again: wait until its last answer is finished
+// (no stop button, text not changing, its JSON closed), so it is never interrupted.
+async function waitIdle(tabId, site, check, report, maxMs = 300_000) {
+  const until = Date.now() + maxMs;
+  let last = null;
+  let since = Date.now();
+  let told = false;
+  let nudgedAt = 0;
+  while (Date.now() < until) {
+    check();
+    const r = await act(tabId, 'read', site).catch(() => null);
+    if (r) {
+      if (r.text !== last) {
+        last = r.text;
+        since = Date.now();
+      }
+      const quiet = Date.now() - since;
+      if (!r.busy && quiet >= (openJSON(r.text) ? 30_000 : 4000)) return;
+      if (!told && (r.busy || quiet < 2000 || openJSON(r.text))) {
+        told = true;
+        await report({ step: `${site.label} is still writing its previous answer, waiting for it to finish…` });
+      }
+      if (r.hidden && quiet >= 5000 && Date.now() - nudgedAt > 20_000) {
+        nudgedAt = Date.now();
+        await bringForward(tabId);
+      }
+    }
+    await sleep(1000);
+  }
+}
+
 async function typeInto(tabId, site, text) {
   await act(tabId, 'type', site, text);
   await sleep(700);
@@ -604,8 +661,11 @@ async function runJob(job, report, st) {
       if (LOGIN_URL.test((await chrome.tabs.get(tabId)).url || '')) throw loginError(site);
       throw new Error(`Could not find the message box on ${site.label}. Are you logged in there? Is a popup covering it?`);
     }
-    if (job.chatUrl) await sleep(3000); // let the old conversation finish loading
     await chrome.tabs.update(tabId, { active: true }).catch(() => {});
+    if (job.chatUrl) {
+      await sleep(3000); // let the old conversation finish loading
+      await waitIdle(tabId, site, check, report);
+    }
     const before = (await act(tabId, 'read', site)) || { count: 0, text: '' };
 
     if (job.attachment?.base64) {
@@ -630,17 +690,26 @@ async function runJob(job, report, st) {
     let resends = 0;
     let pushedAt = 0;
     let nudgedAt = 0;
+    let sawBusy = false; // this site shows a stop button / streaming flag while it writes
+    let prevText = before.text;
+    let quietSince = Date.now();
     while (Date.now() - sentAt < timeoutMs) {
       await sleep(1000);
       check();
       const now = await act(tabId, 'read', site).catch(() => null);
       if (!now) continue;
+      if (now.busy) sawBusy = true;
+      if (now.text !== prevText) {
+        prevText = now.text;
+        quietSince = Date.now();
+      }
       if (!started) {
         started = now.busy || now.count > before.count || Boolean(now.text && now.text !== before.text);
         if (!started) {
           if (LOGIN_URL.test(now.url)) throw loginError(site);
           // The prompt is still sitting in the box (popup, redirect, Enter ignored): send it again.
-          if (resends < 3 && now.inputLen > 0 && Date.now() - sentAt > 10_000 * (resends + 1)) {
+          // Never while the page is busy or text is still changing: that "send" spot can be a Stop button.
+          if (resends < 3 && now.inputLen > 0 && !now.busy && Date.now() - quietSince > 8000 && Date.now() - sentAt > 10_000 * (resends + 1)) {
             resends++;
             await act(tabId, 'submit', site, { nearby: resends > 1 || !site.send?.length }).catch(() => {});
           }
@@ -668,7 +737,10 @@ async function runJob(job, report, st) {
         await bringForward(tabId);
         continue;
       }
-      if (last && !now.busy && stableMs >= 3500 && (!now.hidden || stableMs >= 20_000)) break;
+      // Finished = no stop button and no new text for a while. Sites without a stop-button signal
+      // (e.g. DeepSeek) get longer, and a JSON that is not closed yet much longer.
+      const need = openJSON(last) ? (sawBusy ? 10_000 : 30_000) : sawBusy ? 3500 : 8000;
+      if (last && !now.busy && stableMs >= need && (!now.hidden || stableMs >= 20_000)) break;
       if (last && stableMs >= 120_000) break; // stuck "busy" indicator
     }
     if (!last) {

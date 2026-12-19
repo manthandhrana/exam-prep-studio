@@ -115,19 +115,30 @@ export function joinContinuation(first, more) {
 }
 
 /**
- * Run a prompt and parse the answer. When the JSON cannot be read, ask the SAME chat once:
- * to continue (answer was cut off) or to resend it inside a code block (page mangled it).
+ * Run a prompt and parse the answer. When the JSON was cut off or cannot be read, ask the SAME
+ * chat once: to continue (answer was cut off) or to resend it inside a code block (page mangled it).
  */
 export async function runAndParse(site, req, parse, opt = {}) {
   const out = await runOnSite(site, req, opt);
+  // A cut-off JSON can often be "repaired" into something readable, but then the rest of the
+  // answer is silently lost: ask the same chat to continue instead.
+  const cutOff = isTruncatedJSON(out.text);
   try {
-    return { ...out, data: parse(out.text) };
+    if (cutOff && out.chatUrl && !opt.signal?.aborted) throw new Error('The answer was cut off.');
+    return { ...out, data: parse(out.text), ...(cutOff ? { warning: 'The answer was cut off; the part that arrived was kept.' } : {}) };
   } catch (e) {
     if (!out.chatUrl || opt.signal?.aborted) throw Object.assign(e, { parseError: true, text: out.text, chatUrl: out.chatUrl });
-    const cut = isTruncatedJSON(out.text);
+    const cut = cutOff || isTruncatedJSON(out.text);
     opt.onProgress?.({ step: cut ? 'Answer was cut off — asking the AI to continue…' : 'Answer was not clean JSON — asking for it again in a code block…' });
-    const again = await runOnSite(site, { raw: true, prompt: cut ? CONTINUE_PROMPT : REFORMAT_PROMPT, chatUrl: out.chatUrl }, opt);
-    const text = cut ? joinContinuation(out.text, again.text) : again.text;
+    // A long answer can be cut more than once: continue up to 3 times.
+    let text = out.text;
+    let again = out;
+    for (let round = 1; round <= (cut ? 3 : 1); round++) {
+      if (round > 1) opt.onProgress?.({ step: `Still cut off — asking the AI to continue (${round}/3)…` });
+      again = await runOnSite(site, { raw: true, prompt: cut ? CONTINUE_PROMPT : REFORMAT_PROMPT, chatUrl: again.chatUrl || out.chatUrl }, opt);
+      text = cut ? joinContinuation(text, again.text) : again.text;
+      if (!cut || !isTruncatedJSON(text)) break;
+    }
     try {
       return { ...again, text, data: parse(text) };
     } catch (e2) {
