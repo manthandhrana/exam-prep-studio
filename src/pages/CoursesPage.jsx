@@ -1,6 +1,6 @@
 import { Link, useNavigate } from 'react-router-dom';
 import { Plus, Trash2, BookOpen, Sparkles, CalendarDays, Layers } from 'lucide-react';
-import { useStore, deleteCourse, mergeData } from '@/lib/store.js';
+import { useStore, deleteCourse, mergeData, alsoDeletedNote, syncWithServer } from '@/lib/store.js';
 import { daysUntil, overallStats } from '@/lib/bank.js';
 import { countTopics } from '@/lib/syllabus.js';
 import { buildSample } from '@/lib/sample.js';
@@ -13,6 +13,7 @@ export default function CoursesPage() {
   function loadSample() {
     const { course, items: sampleItems } = buildSample();
     mergeData({ courses: [course], items: sampleItems });
+    syncWithServer(); // upload it now
     navigate(`/c/${course.id}`);
   }
 
@@ -88,7 +89,7 @@ export default function CoursesPage() {
                 <div className="mt-4 flex justify-end">
                   <button
                     className="btn btn-ghost btn-sm text-slate-400 hover:text-red-600"
-                    onClick={() => confirm(`Delete "${c.name}" and everything generated for it?`) && deleteCourse(c.id)}
+                    onClick={() => confirm(`Delete "${c.name}" and everything generated for it?${alsoDeletedNote()}`) && deleteCourse(c.id)}
                   >
                     <Trash2 size={13} /> Delete
                   </button>

@@ -32,7 +32,7 @@ export default function StorageBadge({ dark }) {
   else if (on && syncAll?.state === 'error') {
     note = 'sync failed';
     title += ` Last sync failed: ${syncAll.message}`;
-  } else if (on && syncAll?.state === 'done') title += ` Synced ${new Date(syncAll.at).toLocaleTimeString()}: ${syncAll.pulled} downloaded, ${syncAll.pushed} uploaded. Click to sync now.`;
+  } else if (on && syncAll?.state === 'done') title += ` Synced ${new Date(syncAll.at).toLocaleTimeString()}: ${syncAll.pulled} downloaded, ${syncAll.pushed} uploaded${syncAll.removed ? `, ${syncAll.removed} removed (deleted elsewhere)` : ''}. Click to sync now.`;
   return (
     <button
       type="button"

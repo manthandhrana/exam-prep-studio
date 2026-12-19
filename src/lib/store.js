@@ -69,9 +69,18 @@ export const uid = (p = '') => p + Date.now().toString(36) + Math.random().toStr
 // ---------- server storage paths ----------
 export const storeId = {
   course: (c) => `examprep/${c.id}/course.json`,
+  // Small marker left when a course is deleted, so other browsers drop it too.
+  deleted: (courseId) => `examprep/_deleted/${courseId}.json`,
   item: (it) => `examprep/${it.courseId}/items/${it.id}.json`,
   attempts: (courseId) => `examprep/${courseId}/attempts.json`,
 };
+
+/** " It is deleted from Cloudinary too." (or the server disk) when saves go there, else "". */
+export function alsoDeletedNote() {
+  if (!serverStorageOn()) return '';
+  const mode = getSettings().cloudinaryUrl ? 'cloudinary' : state.server?.storage?.mode;
+  return mode === 'cloudinary' ? ' It is deleted from Cloudinary too, and from your other browsers.' : ' It is deleted from the server storage too, and from your other browsers.';
+}
 
 export function serverStorageOn() {
   const s = getSettings();
@@ -88,8 +97,10 @@ function markSync(key, value) {
 }
 
 // ---------- what the server already has (per storage backend, kept in IndexedDB) ----------
-// seen:  file id -> server time of the version this browser has (pulled or pushed)
-// dirty: file ids whose last upload failed (sent again on the next sync)
+// seen:      file id -> server time of the version this browser has (pulled or pushed)
+// dirty:     file ids whose last upload failed (sent again on the next sync)
+// confirmed: file ids this browser has seen in the server's file list; if one of them is
+//            missing from a later list, it was deleted (in another browser or in Cloudinary)
 function backendKey() {
   const s = getSettings();
   if (s.cloudinaryUrl) return 'cloudinary:' + (s.cloudinaryUrl.split('@')[1] || '').trim();
@@ -101,7 +112,7 @@ async function syncMeta() {
   const key = backendKey();
   if (!meta || meta.key !== key) {
     const saved = (await idbGet('sync:' + key)) || {};
-    meta = { key, seen: new Map(Object.entries(saved.seen || {})), dirty: new Set(saved.dirty || []) };
+    meta = { key, seen: new Map(Object.entries(saved.seen || {})), dirty: new Set(saved.dirty || []), confirmed: new Set(saved.confirmed || []) };
   }
   return meta;
 }
@@ -109,7 +120,21 @@ let metaTimer;
 function saveMeta() {
   clearTimeout(metaTimer);
   const m = meta;
-  metaTimer = setTimeout(() => m && idbSet('sync:' + m.key, { seen: Object.fromEntries(m.seen), dirty: [...m.dirty] }), 300);
+  metaTimer = setTimeout(() => m && idbSet('sync:' + m.key, { seen: Object.fromEntries(m.seen), dirty: [...m.dirty], confirmed: [...m.confirmed] }), 300);
+}
+
+// Files deleted in this browser (id -> when). They are never pulled back, and a server
+// delete that failed (offline, no access code yet) is done again at the next sync.
+let gone = null;
+async function goneMap() {
+  if (!gone) {
+    gone = new Map(Object.entries((await idbGet('sync:gone')) || {}));
+    for (const [id, at] of gone) if (Date.now() - at > 60 * 864e5) gone.delete(id); // forget after 60 days
+  }
+  return gone;
+}
+function saveGone() {
+  if (gone) idbSet('sync:gone', Object.fromEntries(gone));
 }
 
 // One upload at a time per file; a save made meanwhile is sent right after (latest wins).
@@ -123,6 +148,7 @@ async function push(id, data) {
   }
   const slot = { next: null };
   uploads.set(id, slot);
+  if (gone?.delete(id)) saveGone(); // saved again after a delete: it exists again
   for (let cur = data; cur; cur = slot.next, slot.next = null) {
     markSync(id, { state: 'saving' });
     const m = await syncMeta();
@@ -154,11 +180,13 @@ function pushAttempts(courseId) {
   });
 }
 async function removeRemote(id) {
-  if (!serverStorageOn()) return;
+  (await goneMap()).set(id, Date.now());
+  saveGone();
+  if (!serverStorageOn()) return; // deleted on the server at the next sync
   try {
     await api.remove(id);
   } catch {
-    /* best effort */
+    /* tried again at the next sync */
   }
 }
 
@@ -192,6 +220,7 @@ export function deleteCourse(id) {
   if (course) removeRemote(storeId.course(course));
   items.forEach((it) => removeRemote(storeId.item(it)));
   removeRemote(storeId.attempts(id));
+  push(storeId.deleted(id), { kind: 'deleted', courseId: id, at: Date.now() });
 }
 
 // ---------- items ----------
@@ -337,21 +366,62 @@ async function runSync() {
   setState({ syncAll: { state: 'syncing', at: Date.now() } });
   try {
     const m = await syncMeta();
-    const { files } = await api.list('examprep/');
+    const g = await goneMap();
+    // Made again after it was deleted here (e.g. the sample course): it is not deleted any more.
+    for (const [id, rec] of [...state.courses.map((c) => [storeId.course(c), c]), ...state.items.map((it) => [storeId.item(it), it])]) {
+      if (g.has(id) && (rec.createdAt || 0) > g.get(id)) {
+        g.delete(id);
+        m.seen.delete(id);
+        m.confirmed.delete(id);
+      }
+    }
+    saveGone();
+    const listed = (await api.list('examprep/')).files || [];
+    // 0. Deleted here but still on the server (the delete failed or the server was off): delete again.
+    await eachLimited(listed.filter((f) => g.has(f.id)), 4, async (f) => {
+      await api.remove(f.id).catch(() => {});
+      const course = f.id.match(/^examprep\/([^/]+)\/course\.json$/)?.[1];
+      if (course && !listed.some((x) => x.id === storeId.deleted(course))) await push(storeId.deleted(course), { kind: 'deleted', courseId: course, at: Date.now() });
+    });
+    const files = listed.filter((f) => !g.has(f.id));
     const remoteAt = new Map(files.map((f) => [f.id, Date.parse(f.updatedAt) || 1]));
+
+    // 1. Deleted elsewhere (another browser, or the file was removed in Cloudinary): a file this
+    //    browser saw in an earlier list is not there any more → remove it here too. An empty
+    //    or cut-off list is not trusted for this.
+    let removed = 0;
+    if (files.length > 0 && listed.length < 5000) {
+      const vanished = (id) => m.confirmed.has(id) && !remoteAt.has(id);
+      const goneCourses = new Set(state.courses.filter((c) => vanished(storeId.course(c))).map((c) => c.id));
+      const goneItems = new Set(state.items.filter((it) => goneCourses.has(it.courseId) || vanished(storeId.item(it))).map((it) => it.id));
+      if (goneCourses.size || goneItems.size) {
+        removed = goneCourses.size + goneItems.size;
+        setState({
+          courses: state.courses.filter((c) => !goneCourses.has(c.id)),
+          items: state.items.filter((it) => !goneItems.has(it.id)),
+          attempts: state.attempts.filter((a) => !goneCourses.has(a.courseId)),
+        });
+        persist();
+      }
+    }
+    for (const id of m.confirmed) if (!remoteAt.has(id)) m.confirmed.delete(id);
+    for (const f of files) m.confirmed.add(f.id);
     const localIds = new Set([...state.courses.map(storeId.course), ...state.items.map(storeId.item)]);
 
-    // 1. Pull every file this browser does not have, or whose server copy changed since.
-    const want = files.filter((f) => !(localIds.has(f.id) || f.id.endsWith('/attempts.json')) || remoteAt.get(f.id) > (Number(m.seen.get(f.id)) || 0));
+    // 2. Pull every file this browser does not have, or whose server copy changed since.
+    const tracked = (id) => localIds.has(id) || id.endsWith('/attempts.json') || id.startsWith('examprep/_deleted/');
+    const want = files.filter((f) => !tracked(f.id) || remoteAt.get(f.id) > (Number(m.seen.get(f.id)) || 0));
     const courses = [];
     const items = [];
     const attempts = [];
+    const deletedCourses = [];
     await eachLimited(want, 6, async (f) => {
       try {
         const { data } = await api.get(f.id);
         if (data?.kind === 'course') courses.push(stripKind(data));
         else if (data?.kind === 'item') items.push(stripKind(data));
         else if (data?.kind === 'attempts') attempts.push(...(data.attempts || []));
+        else if (data?.kind === 'deleted') deletedCourses.push(data);
         else return;
         m.seen.set(f.id, remoteAt.get(f.id));
       } catch {
@@ -359,10 +429,24 @@ async function runSync() {
       }
     });
     const pulled = mergeData({ courses, items, attempts });
+    // A course deleted in another browser (made before it was deleted: the sample course
+    // can be made again later with the same id).
+    const dropped = new Set(
+      deletedCourses.filter((d) => state.courses.some((c) => c.id === d.courseId && (c.createdAt || 0) <= (d.at || 0))).map((d) => d.courseId)
+    );
+    if (dropped.size) {
+      removed += dropped.size + state.items.filter((it) => dropped.has(it.courseId)).length;
+      setState({
+        courses: state.courses.filter((c) => !dropped.has(c.id)),
+        items: state.items.filter((it) => !dropped.has(it.courseId)),
+        attempts: state.attempts.filter((a) => !dropped.has(a.courseId)),
+      });
+      persist();
+    }
 
-    // 2. Upload what the server never got (saved offline, before the access code was typed,
+    // 3. Upload what the server never got (saved offline, before the access code was typed,
     //    or before this storage was switched on) and uploads that failed. A file the server
-    //    had once but not any more was deleted in another browser: it is not uploaded again.
+    //    had once but not any more was deleted elsewhere: it is not uploaded again.
     const missing = (id) => m.dirty.has(id) || (!remoteAt.has(id) && !m.seen.has(id));
     const jobs = [];
     for (const c of state.courses) if (missing(storeId.course(c))) jobs.push(() => push(storeId.course(c), { kind: 'course', ...c }));
@@ -373,7 +457,7 @@ async function runSync() {
     }
     await eachLimited(jobs, 4, (job) => job());
     saveMeta();
-    setState({ syncAll: { state: 'done', at: Date.now(), pulled: pulled.courses + pulled.items, pushed: jobs.length } });
+    setState({ syncAll: { state: 'done', at: Date.now(), pulled: pulled.courses + pulled.items, pushed: jobs.length, removed } });
   } catch (e) {
     setState({ syncAll: { state: 'error', at: Date.now(), message: e.message } });
   }

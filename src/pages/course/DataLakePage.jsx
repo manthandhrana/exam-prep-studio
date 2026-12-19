@@ -3,7 +3,7 @@
 import { useMemo, useState } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import { Download, Upload, CloudUpload, CloudDownload, FileUp, Plus, Trash2, Terminal, HardDrive, Cloud } from 'lucide-react';
-import { useStore, exportData, mergeData, pushAll, pullAll, addItem, deleteItem, serverStorageOn, refreshServer, uid } from '@/lib/store.js';
+import { useStore, exportData, mergeData, pushAll, pullAll, addItem, deleteItem, serverStorageOn, refreshServer, uid, syncWithServer } from '@/lib/store.js';
 import { TYPES } from '@/lib/constants.js';
 import { normalizeQuestions } from '@/lib/json.js';
 import { extractPdfText } from '@/lib/pdf.js';
@@ -58,6 +58,7 @@ export default function DataLakePage() {
           ...(it.type !== 'source' && it.data?.questions ? { data: normalizeQuestions(it.data) } : {}),
         }));
         res = mergeData({ courses: data.courses || [], items: itemsIn, attempts: data.attempts || [] });
+        syncWithServer(); // upload what was imported
       } else if (Array.isArray(data.questions) || Array.isArray(data)) {
         const norm = normalizeQuestions(data);
         addItem({ courseId: course.id, type: 'pyq', mode: 'chapter', language: course.language, scope: { chapterIds: [], topicIds: [] }, title: `Imported: ${file.name}`, data: norm });

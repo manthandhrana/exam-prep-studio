@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useOutletContext, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Printer, Play, Timer, Trash2, Copy, Check, ExternalLink, Cloud, HardDrive, TriangleAlert } from 'lucide-react';
-import { useStore, deleteItem, storeId } from '@/lib/store.js';
+import { useStore, deleteItem, storeId, alsoDeletedNote } from '@/lib/store.js';
 import { TYPE_BY_ID, LANGUAGES, SITE_BY_ID, MODES } from '@/lib/constants.js';
 import { collectQuestions } from '@/lib/bank.js';
 import ItemContent from '@/components/content/ItemContent.jsx';
@@ -107,7 +107,7 @@ export default function ItemPage() {
           <button
             className="btn btn-sm btn-danger"
             onClick={() => {
-              if (confirm('Delete this item?')) {
+              if (confirm('Delete this item?' + alsoDeletedNote())) {
                 deleteItem(item.id);
                 navigate('../library');
               }
