@@ -11,7 +11,7 @@
 const VERSION = chrome.runtime.getManifest().version;
 const LOGIN_URL = /(sign[_-]?in|log[_-]?in|signup|sign[_-]?up|\/auth|accounts\.google)/i;
 // The only sites a job may open and type into. A new AI site needs an extension update.
-const AI_HOSTS = ['chatgpt.com', 'chat.openai.com', 'claude.ai', 'gemini.google.com', 'chat.deepseek.com', 'copilot.microsoft.com', 'perplexity.ai'];
+const AI_HOSTS = ['chatgpt.com', 'chat.openai.com', 'claude.ai', 'gemini.google.com', 'chat.deepseek.com', 'copilot.com', 'copilot.microsoft.com', 'perplexity.ai'];
 const CUSTOM_SCRIPT_ID = 'exam-prep-custom-sites';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -318,6 +318,34 @@ function pageAct(action, site, payload) {
 
   if (action === 'probe') return { input: Boolean(getInput()), url: location.href };
 
+  // The whole answer "turn" of an answer element (Gemini: <model-response>, with the JSON
+  // viewer next to the text, not inside it).
+  const turnOf = (el) => el.closest('model-response') || el;
+  const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+
+  // No answer selector matches (the site changed its layout): every answer of this app is JSON,
+  // so take the blocks on the page that start like JSON, outside the message box and not
+  // copied from your own prompt (payload.prompt, which can contain JSON examples).
+  const jsonBlocks = (prompt) => {
+    const box = getInput();
+    const mine = norm(prompt);
+    const tops = [];
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (!/^\s*(```(json)?\s*)?[{[]/.test(n.nodeValue || '')) continue;
+      let el = n.parentElement;
+      if (!el || (box && (box.contains(el) || el.contains(box)))) continue;
+      const start = norm(el.textContent).slice(0, 12);
+      if (!start) continue;
+      // Climb to the largest element that still starts with this JSON.
+      while (el.parentElement && el.parentElement !== document.body && norm(el.parentElement.textContent).startsWith(start) && !(box && el.parentElement.contains(box))) el = el.parentElement;
+      const head = norm(el.textContent).slice(0, 80);
+      if (head.length < 40 || tops.includes(el) || (mine && mine.includes(head))) continue;
+      tops.push(el);
+    }
+    return tops.filter((el) => !tops.some((o) => o !== el && o.contains(el)));
+  };
+
   if (action === 'read') {
     let els = [];
     for (const s of site.response || []) {
@@ -327,8 +355,7 @@ function pageAct(action, site, payload) {
     let el = els[els.length - 1];
     let text = '';
     if (!el) {
-      // The site changed its layout and no answer selector matches: fall back to the last
-      // JSON code block on the page (every prompt of this app asks for JSON), outside the message box.
+      // Fallback 1: the last JSON code block on the page, outside the message box.
       const box = getInput();
       const pre = deepAll(document.body, 'pre')
         .filter((p) => !(box && box.contains(p)) && /^\s*[[{]/.test(p.textContent || '') && (p.textContent || '').length > 40)
@@ -336,26 +363,37 @@ function pageAct(action, site, payload) {
       if (pre) {
         el = pre;
         els = [pre];
+      } else {
+        // Fallback 2: JSON written as plain text (Copilot shows it that way).
+        els = jsonBlocks(payload?.prompt);
+        el = els[els.length - 1];
       }
     }
     if (el) {
+      const turn = turnOf(el);
       // Gemini shows a JSON answer as a "Tree" by default; the JSON text exists only in its
       // "Code" view. Switch every such viewer in this answer to "Code" (the text appears
       // on a later read, a second or so after the click).
-      for (const b of deepAll(el.closest('model-response') || el, 'button, [role="tab"], [role="radio"]')) {
+      for (const b of deepAll(turn, 'button, [role="tab"], [role="radio"]')) {
         const label = (b.textContent || b.getAttribute('aria-label') || '').trim();
-        const on = b.getAttribute('aria-selected') === 'true' || b.getAttribute('aria-pressed') === 'true' || b.getAttribute('aria-checked') === 'true';
+        const on =
+          b.getAttribute('aria-selected') === 'true' ||
+          b.getAttribute('aria-pressed') === 'true' ||
+          b.getAttribute('aria-checked') === 'true' ||
+          /(^|\s)(mat-button-toggle-checked|selected|active)(\s|$)/.test(typeof b.className === 'string' ? b.className : '');
         if (/^code$/i.test(label) && !on && !b.disabled) {
           const box = b.closest('code-block, .code-block, [class*="code-block"], [class*="json"]') || b.parentElement?.parentElement;
           if (!box || !deepAll(box, 'pre').some((p) => (p.textContent || '').includes('{'))) b.click();
         }
       }
-      // A code block is copied verbatim — prefer it (it holds the JSON).
-      const codes = deepAll(el, 'pre code, pre').map((c) => c.textContent || '').filter((t) => t.includes('{'));
+      // A code block is copied verbatim — prefer it (it holds the JSON). Looked for in the whole
+      // answer turn, not only in the text part.
+      const codes = deepAll(turn, 'pre code, pre').map((c) => c.textContent || '').filter((t) => t.includes('{'));
       if (codes.length) text = codes.sort((a, b) => b.length - a.length)[0];
       else {
-        text = domToText(el);
-        text = text.replace(/^\s*[\w .-]{2,20} (said|responded):\s*/, '');
+        text = domToText(el).replace(/^\s*[\w .-]{2,20} (said|responded):\s*/, '');
+        // The text part is empty (the answer is only a JSON viewer): read the whole turn.
+        if (!text.trim() && turn !== el) text = domToText(turn);
       }
     }
     const streaming = site.streaming ? Boolean(document.querySelector(site.streaming)) : false;
@@ -368,6 +406,80 @@ function pageAct(action, site, payload) {
       inputLen: inputText(getInput()).trim().length,
       url: location.href,
     };
+  }
+
+  // The answer's own "Copy" button, when its text cannot be read from the page (Gemini's JSON
+  // "Tree" view, unknown layouts). What the button copies is caught on its way to the clipboard
+  // (your clipboard is left alone) and returned.
+  if (action === 'copy') {
+    return (async () => {
+      let els = [];
+      for (const s of site.response || []) {
+        els = all(s);
+        if (els.length) break;
+      }
+      if (!els.length) els = jsonBlocks(payload?.prompt);
+      const el = els[els.length - 1];
+      if (!el) return { ok: false, reason: 'no answer' };
+      const root = turnOf(el);
+      const labelOf = (b) =>
+        ['aria-label', 'title', 'mattooltip', 'data-tooltip', 'data-testid', 'data-test-id'].map((a) => b.getAttribute(a) || '').join(' ') + ' ' + (b.textContent || '');
+      const isCopy = (b) => /copy|content_copy/i.test(labelOf(b)) && !/link|share/i.test(labelOf(b));
+      let btns = deepAll(root, 'button, [role="button"]').filter(isCopy);
+      // The answer's action bar can sit right after it: look a few levels up, after the answer only.
+      for (let p = root, i = 0; !btns.length && p.parentElement && i < 4; i++) {
+        p = p.parentElement;
+        btns = deepAll(p, 'button, [role="button"]').filter((b) => isCopy(b) && (root.contains(b) || root.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING));
+      }
+      if (!btns.length) return { ok: false, reason: 'no copy button' };
+      // Prefer the copy button of the code / JSON block, else the answer's own.
+      const btn = btns.find((b) => /code/i.test(labelOf(b)) || b.closest('code-block, [class*="code-block"], [class*="json"]')) || btns[0];
+
+      let got = null;
+      const take = (t) => {
+        if (got == null && typeof t === 'string' && t.trim()) got = t;
+      };
+      const clip = navigator.clipboard;
+      const setData = DataTransfer.prototype.setData;
+      const exec = document.execCommand;
+      try {
+        if (clip) {
+          clip.writeText = async (t) => take(t);
+          clip.write = async (items) => {
+            for (const it of items || []) if (it.types?.includes('text/plain')) take(await (await it.getType('text/plain')).text());
+          };
+        }
+        DataTransfer.prototype.setData = function (type, value) {
+          if (/^text(\/plain)?$/i.test(type)) take(value);
+          return setData.call(this, type, value);
+        };
+        document.execCommand = function (cmd, ...rest) {
+          if (String(cmd).toLowerCase() === 'copy') {
+            const a = document.activeElement;
+            if (a && (a.tagName === 'TEXTAREA' || a.tagName === 'INPUT')) take(a.value.slice(a.selectionStart || 0, a.selectionEnd || a.value.length) || a.value);
+            if (got != null) return true; // caught: the real clipboard is not touched
+          }
+          return exec.apply(document, [cmd, ...rest]);
+        };
+        btn.click();
+        for (let i = 0; i < 30 && got == null; i++) await new Promise((r) => setTimeout(r, 100));
+      } finally {
+        if (clip) {
+          delete clip.writeText;
+          delete clip.write;
+        }
+        DataTransfer.prototype.setData = setData;
+        delete document.execCommand;
+      }
+      return { ok: got != null, text: got || '', via: labelOf(btn).trim().slice(0, 40) };
+    })();
+  }
+
+  // Start a new conversation (sites whose new-chat address can reopen the last one).
+  if (action === 'newchat') {
+    const b = all('button, a, [role="button"]').find((x) => isVisible(x) && /^new chat$/i.test((x.getAttribute('aria-label') || x.textContent || '').trim()));
+    if (b) b.click();
+    return { ok: Boolean(b) };
   }
 
   if (action === 'type' || action === 'paste') {
@@ -597,6 +709,20 @@ function openJSON(text) {
   return true;
 }
 
+// True when the text holds a JSON object / array that parses as it is (code fences allowed).
+function parsesAsJSON(text) {
+  const t = String(text || '').replace(/```(?:json)?/gi, '');
+  const a = t.search(/[{[]/);
+  const b = Math.max(t.lastIndexOf('}'), t.lastIndexOf(']'));
+  if (a < 0 || b <= a) return false;
+  try {
+    JSON.parse(t.slice(a, b + 1));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // Before typing into a chat that is used again: wait until its last answer is finished
 // (no stop button, text not changing, its JSON closed), so it is never interrupted.
 async function waitIdle(tabId, site, check, report, maxMs = 300_000) {
@@ -656,24 +782,39 @@ async function runJob(job, report, st) {
     await waitLoaded(tabId);
     await sleep(1500);
     if (LOGIN_URL.test((await chrome.tabs.get(tabId)).url || '')) throw loginError(site);
-
-    let probe = null;
-    for (const until = Date.now() + 45_000; Date.now() < until; ) {
-      check();
-      probe = await act(tabId, 'probe', site).catch(() => null);
-      if (probe?.input) break;
-      await sleep(700);
-    }
-    if (!probe?.input) {
-      if (LOGIN_URL.test((await chrome.tabs.get(tabId)).url || '')) throw loginError(site);
-      throw new Error(`Could not find the message box on ${site.label}. Are you logged in there? Is a popup covering it?`);
-    }
     await chrome.tabs.update(tabId, { active: true }).catch(() => {});
+    // A chat used again may still be writing its previous answer (some sites hide the message
+    // box meanwhile): wait for it first.
     if (job.chatUrl) {
       await sleep(3000); // let the old conversation finish loading
       await waitIdle(tabId, site, check, report);
     }
-    const before = (await act(tabId, 'read', site)) || { count: 0, text: '' };
+
+    const findBox = async () => {
+      let probe = null;
+      for (const until = Date.now() + 45_000; Date.now() < until; ) {
+        check();
+        probe = await act(tabId, 'probe', site).catch(() => null);
+        if (probe?.input) return probe;
+        await sleep(700);
+      }
+      if (LOGIN_URL.test((await chrome.tabs.get(tabId)).url || '')) throw loginError(site);
+      throw new Error(`Could not find the message box on ${site.label} (${hostOf(probe?.url || '') || 'page not loaded'}). Are you logged in there? Is a popup covering it?`);
+    };
+    await findBox();
+    // Copilot's chat address can reopen the last conversation: start a new one.
+    if (!job.chatUrl && site.newChatButton) {
+      const shown = await act(tabId, 'read', site).catch(() => null);
+      if (shown?.count > 0) {
+        await report({ step: `Starting a new chat on ${site.label}…` });
+        if ((await act(tabId, 'newchat', site).catch(() => null))?.ok) {
+          await sleep(2500);
+          await findBox();
+        }
+      }
+    }
+    const readNow = () => act(tabId, 'read', site, { prompt: job.prompt });
+    const before = (await readNow()) || { count: 0, text: '' };
 
     if (job.attachment?.base64) {
       await report({ step: 'Uploading PDF…' });
@@ -700,11 +841,20 @@ async function runJob(job, report, st) {
     let sawBusy = false; // this site shows a stop button / streaming flag while it writes
     let prevText = before.text;
     let quietSince = Date.now();
+    let lastCount = before.count;
+    let copyTriedAt = 0;
+    // What the answer's own Copy button copies (when its text cannot be read from the page).
+    const copyAnswer = async () => {
+      copyTriedAt = Date.now();
+      const r = await act(tabId, 'copy', site, { prompt: job.prompt }).catch(() => null);
+      return r?.ok ? String(r.text || '') : '';
+    };
     while (Date.now() - sentAt < timeoutMs) {
       await sleep(1000);
       check();
-      const now = await act(tabId, 'read', site).catch(() => null);
+      const now = await readNow().catch(() => null);
       if (!now) continue;
+      lastCount = now.count;
       if (now.busy) sawBusy = true;
       if (now.text !== prevText) {
         prevText = now.text;
@@ -749,13 +899,31 @@ async function runJob(job, report, st) {
       const need = openJSON(last) ? (sawBusy ? 10_000 : 30_000) : sawBusy ? 3500 : 8000;
       if (last && !now.busy && stableMs >= need && (!now.hidden || stableMs >= 20_000)) break;
       if (last && stableMs >= 120_000) break; // stuck "busy" indicator
+      // A new answer is there but nothing of it can be read (e.g. only a JSON viewer): its Copy button.
+      const quiet = Date.now() - quietSince;
+      if (!last.trim() && now.count > before.count && Date.now() - copyTriedAt > 15_000 && (now.busy ? quiet > 90_000 : quiet > 8000)) {
+        const copied = await copyAnswer();
+        if (copied.trim()) {
+          last = copied;
+          break;
+        }
+      }
     }
     if (!last) {
       // Last look with the tab on screen before giving up.
       await bringForward(tabId);
       await sleep(5000);
-      const r = await act(tabId, 'read', site).catch(() => null);
+      const r = await readNow().catch(() => null);
       if (r?.text && r.text !== before.text) last = r.text;
+      if (r) lastCount = r.count;
+      if (!last && lastCount > before.count) last = await copyAnswer();
+    }
+    // The page shows the answer in a way that is not the JSON itself (Gemini's "Tree" view,
+    // rendered text): the answer's Copy button gives the JSON as the AI wrote it.
+    if (last && lastCount > before.count && !parsesAsJSON(last)) {
+      await report({ step: `Reading ${site.label}'s answer with its Copy button…` });
+      const copied = await copyAnswer();
+      if (parsesAsJSON(copied) || (/"\s*:/.test(copied) && !/"\s*:/.test(last))) last = copied;
     }
     if (!last) throw new Error(`Could not read ${site.label}'s answer within ${Math.round(timeoutMs / 1000)} s. If the answer is there in the ${site.label} tab, copy it and click "Paste answer".`);
     const tab = await chrome.tabs.get(tabId).catch(() => null);

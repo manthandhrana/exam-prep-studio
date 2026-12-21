@@ -107,6 +107,7 @@ async function runInExtension(site, req, opt) {
         response: d.response,
         streaming: d.streaming || null,
         fileInput: d.fileInput,
+        newChatButton: Boolean(d.newChatButton),
       },
       prompt: opt.prompt,
       chatUrl: req.chatUrl || null,

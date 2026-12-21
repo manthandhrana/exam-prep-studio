@@ -44,12 +44,23 @@ export const SITES = {
   },
   copilot: {
     label: 'Copilot',
-    newChatUrl: 'https://copilot.microsoft.com/',
-    hosts: ['copilot.microsoft.com'],
-    input: ['textarea#userInput', 'textarea[placeholder]', 'textarea'],
-    send: ['button[aria-label="Submit message"]', 'button[aria-label*="Submit"]', 'button[aria-label*="Send"]'],
-    stop: ['button[aria-label*="Stop"]', 'button[aria-label*="Interrupt"]'],
-    response: ['[data-content="ai-message"]', 'div[class*="ai-message"]'],
+    // copilot.microsoft.com now redirects to copilot.com, whose home page is a landing page
+    // without a message box: the chat itself is at /chat.
+    newChatUrl: 'https://copilot.com/chat',
+    hosts: ['copilot.com', 'copilot.microsoft.com'],
+    input: [
+      'textarea#userInput',
+      'textarea[placeholder*="Copilot" i]',
+      'div[contenteditable="true"][role="textbox"]',
+      'textarea[placeholder]',
+      'div[contenteditable="true"]',
+      'textarea',
+    ],
+    send: ['button[aria-label="Submit message"]', 'button[aria-label*="Submit" i]', 'button[aria-label*="Send" i]'],
+    stop: ['button[aria-label*="Stop" i]', 'button[aria-label*="Interrupt" i]', 'button[data-testid*="stop" i]'],
+    response: ['[data-content="ai-message"]', 'div[class*="ai-message"]', '[data-testid*="ai-message" i]'],
+    // /chat can reopen the last conversation: a new prompt starts with "New chat".
+    newChatButton: true,
   },
   perplexity: {
     label: 'Perplexity',

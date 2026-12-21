@@ -67,7 +67,7 @@ export const SITES = [
   { id: 'anthropic', label: 'Claude', url: 'https://claude.ai/new', hosts: ['claude.ai'], color: '#d97757' },
   { id: 'gemini', label: 'Gemini', url: 'https://gemini.google.com/app', hosts: ['gemini.google.com'], color: '#4285f4' },
   { id: 'deepseek', label: 'DeepSeek', url: 'https://chat.deepseek.com/', hosts: ['chat.deepseek.com'], color: '#4d6bfe' },
-  { id: 'copilot', label: 'Copilot', url: 'https://copilot.microsoft.com/', hosts: ['copilot.microsoft.com'], color: '#0f6cbd' },
+  { id: 'copilot', label: 'Copilot', url: 'https://copilot.com/chat', hosts: ['copilot.com', 'copilot.microsoft.com'], color: '#0f6cbd' },
   { id: 'perplexity', label: 'Perplexity', url: 'https://www.perplexity.ai/', hosts: ['perplexity.ai', 'www.perplexity.ai'], color: '#1f7a8c' },
 ];
 export const SITE_BY_ID = Object.fromEntries(SITES.map((s) => [s.id, s]));
